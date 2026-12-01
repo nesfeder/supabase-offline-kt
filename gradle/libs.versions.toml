@@ -47,9 +47,8 @@ buildToolFloor-freemarker = "2.3.35"
 # 33.4.0-jre (9.3.3 through 9.6.0-alpha02, through com.android.tools:common), the test platform's
 # core, launcher and drivers 32.0.1-jre (com.google.testing.platform 0.0.9-alpha04), and Room's
 # compiler 33.2.1-jre on the KSP processor classpaths (2.8.5). Unneeded once an Android Gradle
-# plugin release, its test platform and a Room release bring 33.7.2-jre. Robolectric (4.17) brings
-# 33.6.0-jre onto the host-test classpaths, which the floors do not reach;
-# supabase-offline.host-test-robolectric applies this floor alone there.
+# plugin release, its test platform and a Room release bring 33.7.2-jre. Robolectric (4.18) brings
+# this version onto the host-test classpaths itself, which the floors do not reach.
 buildToolFloor-guava = "33.7.2-jre"
 # GHSA-7r82-7xv7-xcpj: the Android Gradle plugin's lint and its test platform's result listener
 # bring 4.5.6 through httpmime 4.5.6. Unneeded once an Android Gradle plugin release drops that
@@ -105,12 +104,12 @@ mavenPublish = "0.37.0"
 # Held with supabase-bom, as Ktor is: the version the pinned supabase-kt release was built with.
 okio = "3.18.2"
 robolectric = "4.18"
-# The Android framework jar Robolectric 4.17 loads for `sdk=35`, named by the exact build its
+# The Android framework jar Robolectric 4.18 loads for `sdk=35`, named by the exact build its
 # release picks (org.robolectric:android-all-instrumented). The build resolves it so no test
 # downloads it (supabase-offline.host-test-robolectric in build-logic). It moves with Robolectric,
 # by hand: Dependabot proposes nothing for it. A Robolectric update that wants another build fails
 # its host tests with "Unable to locate dependency" and the file name to put here.
-robolectric-androidAll = "15-robolectric-13954326-i7"
+robolectric-androidAll = "15-robolectric-14663667-2-i7"
 room = "2.8.5"
 sqlite = "2.6.2"
 # The system-SQLite iOS test variant only. androidx.sqlite 2.6.x cannot open a connection on the
