@@ -43,8 +43,8 @@ buildToolFloor-bouncycastle = "1.86"
 # bring 3.16.0 through commons-compress 1.27.1. Unneeded once an Android Gradle plugin release uses
 # commons-compress 1.28.0.
 buildToolFloor-commons-lang3 = "3.18.0"
-# GHSA-27j2-h3m2-8237: Kover's HTML reporter (coverage-report 1.0.25) and Dokka's generator (2.2.0)
-# bring 2.3.32. Unneeded once a Kover release and a Dokka release bring 2.3.35.
+# GHSA-27j2-h3m2-8237: Kover's HTML reporter (coverage-report 1.0.25) brings 2.3.32; Dokka's
+# generator brings 2.3.35 since 2.3.0. Unneeded once a Kover release brings 2.3.35.
 buildToolFloor-freemarker = "2.3.35"
 # GHSA-xxph-c9ww-hj94: the Android Gradle plugin, its lint and its test platform's plugins bring
 # 33.4.0-jre (9.3.3 through 9.6.0-alpha02, through com.android.tools:common), the test platform's
@@ -57,23 +57,12 @@ buildToolFloor-guava = "33.7.2-jre"
 # bring 4.5.6 through httpmime 4.5.6. Unneeded once an Android Gradle plugin release drops that
 # httpmime.
 buildToolFloor-httpclient = "4.5.14"
-# GHSA-72hv-8253-57qq and GHSA-r7wm-3cxj-wff9 (jackson-core, patched in 2.18.8), GHSA-3pjw-73gf-8qr5,
-# GHSA-5jmj-h7xm-6q6v, GHSA-cxp5-3px4-pw24, GHSA-gx83-3vf8-gh7j, GHSA-hgj6-7826-r7m5,
-# GHSA-j3rv-43j4-c7qm, GHSA-q4xh-88c3-wmh7, GHSA-rmj7-2vxq-3g9f, GHSA-vvgp-rfg2-7rr6,
-# GHSA-wjgm-6hv5-3cvf and GHSA-wv8q-qhhj-9h54 (jackson-databind, 2.18.11): Dokka's Gradle plugin and
-# generator (2.2.0) bring 2.15.3. Floored through the two Jackson modules Dokka asks for, whose
-# Jackson BOM moves jackson-core and jackson-databind with them. Unneeded once a Dokka release brings
-# 2.18.11.
-buildToolFloor-jackson = "2.18.11"
 # GHSA-2363-cqg2-863c: the Android Gradle plugin brings 2.0.6 through Jetifier 1.0.0-beta10, its
 # final release. Unneeded once an Android Gradle plugin release drops Jetifier.
 buildToolFloor-jdom2 = "2.0.6.1"
 # GHSA-3677-xxcr-wjqv: the Android Gradle plugin brings 0.9.5 through bundletool 1.18.3. Unneeded
 # once an Android Gradle plugin release uses a bundletool that brings 0.9.6.
 buildToolFloor-jose4j = "0.9.7"
-# GHSA-pmhh-3w7g-xqp8: Dokka's generator (2.2.0) brings 1.16.1. Unneeded once a Dokka release brings
-# 1.23.1.
-buildToolFloor-jsoup = "1.23.2"
 # 40 advisories on netty-handler, -handler-proxy, -codec, -codec-http, -codec-http2 and -common,
 # the latest patched in 4.1.137.Final (GHSA-c4c3-7fpv-j4q5, GHSA-fccg-mwvh-qqg4,
 # GHSA-8c42-7qj2-3j46): the Android Gradle plugin's unified test platform brings 4.1.93.Final (its
@@ -89,14 +78,14 @@ buildToolFloor-opentelemetry = "1.67.0"
 # The Android sample's image loader.
 coil = "3.6.3"
 # The documentation engine: the HTML reference in each published artifact's documentation jar.
-dokka = "2.2.0"
+dokka = "2.3.0"
 junit = "4.13.2"
 kotlin = "2.4.21"
 # Held with supabase-bom, as Ktor is: the version the pinned supabase-kt release was built with.
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.11.0"
 kover = "0.9.11"
-ksp = "2.3.13"
+ksp = "2.3.14"
 # The formatter kempt runs (.kempt.toml reads this key). CI pins the jar by checksum: see
 # CONTRIBUTING.md, "Formatting", before changing it.
 ktfmt = "0.64"
@@ -170,11 +159,8 @@ buildToolFloor-commons-lang3 = { module = "org.apache.commons:commons-lang3", ve
 buildToolFloor-freemarker = { module = "org.freemarker:freemarker", version.ref = "buildToolFloor-freemarker" }
 buildToolFloor-guava = { module = "com.google.guava:guava", version.ref = "buildToolFloor-guava" }
 buildToolFloor-httpclient = { module = "org.apache.httpcomponents:httpclient", version.ref = "buildToolFloor-httpclient" }
-buildToolFloor-jackson-dataformat-xml = { module = "com.fasterxml.jackson.dataformat:jackson-dataformat-xml", version.ref = "buildToolFloor-jackson" }
-buildToolFloor-jackson-module-kotlin = { module = "com.fasterxml.jackson.module:jackson-module-kotlin", version.ref = "buildToolFloor-jackson" }
 buildToolFloor-jdom2 = { module = "org.jdom:jdom2", version.ref = "buildToolFloor-jdom2" }
 buildToolFloor-jose4j = { module = "org.bitbucket.b_c:jose4j", version.ref = "buildToolFloor-jose4j" }
-buildToolFloor-jsoup = { module = "org.jsoup:jsoup", version.ref = "buildToolFloor-jsoup" }
 buildToolFloor-netty-codec-http2 = { module = "io.netty:netty-codec-http2", version.ref = "buildToolFloor-netty" }
 buildToolFloor-netty-handler-proxy = { module = "io.netty:netty-handler-proxy", version.ref = "buildToolFloor-netty" }
 buildToolFloor-opentelemetry-api = { module = "io.opentelemetry:opentelemetry-api", version.ref = "buildToolFloor-opentelemetry" }
