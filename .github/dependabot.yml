@@ -158,7 +158,7 @@ updates:
           - "com.facebook:ktfmt"
       # The Android sample's own libraries (samples/android). Nothing published uses them, so they
       # arrive apart from the library's updates and a change that breaks the sample holds up
-      # nothing else. material3 is an alpha, pinned over the Compose BOM; its alphas arrive here.
+      # nothing else.
       sample-android:
         patterns:
           - "androidx.activity*"
