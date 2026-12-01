@@ -35,6 +35,7 @@ fun javaStringLiteral(value: String): String =
 android {
     namespace = "io.github.nesfeder.offlinetasks"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
+    compileSdkMinor = libs.versions.android.sample.compileSdkMinor.get().toInt()
 
     defaultConfig {
         applicationId = "io.github.nesfeder.offlinetasks"
