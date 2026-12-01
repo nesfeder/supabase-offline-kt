@@ -4,7 +4,7 @@
 # Material for MkDocs is in maintenance mode, and MkDocs 2.0 removes the plugin and theme systems
 # Material depends on, so keep mkdocs below 2. mkdocs.yml stays within the dialect Zensical also
 # reads, so moving to Zensical later means replacing these pins, not rewriting the config.
-babel==2.18.0
+babel==2.19.0
 backrefs==8.3.1
 certifi==2026.11.20
 charset-normalizer==3.5.3
