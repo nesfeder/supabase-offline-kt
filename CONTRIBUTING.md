@@ -550,9 +550,10 @@ every configuration of the Kotlin Symbol Processing plugin (`ksp…`, whose proc
 resolve Room's compiler), through the `supabase-offline.build-tool-floors` convention plugin,
 which every role plugin applies. A tool configuration a new plugin or module brings that resolves
 a flagged version is added there and to the check's lists. A test library's own dependency is
-outside their reach, and the other floors have no place on a test classpath: Robolectric's Guava
-takes the Guava floor alone, as a constraint on the host-test scopes in
-`supabase-offline.host-test-robolectric`.
+outside their reach, and the other floors have no place on a test classpath: a test library that
+brings a flagged version takes that one floor alone, as a constraint on the scopes the tests
+declare it in, until a release of the library brings the floor's version (Robolectric's Guava did,
+through 4.17).
 Nothing that ships is affected. `python3 scripts/check-build-tool-floors.py` resolves those
 classpaths, for every module Gradle lists, and fails when a floor does not hold, or when nothing
 asks for less than a floor any more, which means a plugin release has made it unnecessary: remove
