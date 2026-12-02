@@ -57,6 +57,12 @@ buildToolFloor-guava = "33.7.2-jre"
 # bring 4.5.6 through httpmime 4.5.6. Unneeded once an Android Gradle plugin release drops that
 # httpmime.
 buildToolFloor-httpclient = "4.5.14"
+# GHSA-7hhh-6rmp-j9qf and GHSA-p6pp-m3f8-5c89 (jackson-core), GHSA-cxp5-3px4-pw24 and
+# GHSA-wv8q-qhhj-9h54 (jackson-databind), all patched in 2.22.3: Dokka's Gradle plugin and
+# generator (2.3.0) bring 2.22.2. Floored through the two Jackson modules Dokka asks for, whose
+# Jackson BOM moves jackson-core and jackson-databind with them. Unneeded once a Dokka release
+# brings 2.22.3.
+buildToolFloor-jackson = "2.22.3"
 # GHSA-2363-cqg2-863c: the Android Gradle plugin brings 2.0.6 through Jetifier 1.0.0-beta10, its
 # final release. Unneeded once an Android Gradle plugin release drops Jetifier.
 buildToolFloor-jdom2 = "2.0.6.1"
@@ -159,6 +165,8 @@ buildToolFloor-commons-lang3 = { module = "org.apache.commons:commons-lang3", ve
 buildToolFloor-freemarker = { module = "org.freemarker:freemarker", version.ref = "buildToolFloor-freemarker" }
 buildToolFloor-guava = { module = "com.google.guava:guava", version.ref = "buildToolFloor-guava" }
 buildToolFloor-httpclient = { module = "org.apache.httpcomponents:httpclient", version.ref = "buildToolFloor-httpclient" }
+buildToolFloor-jackson-dataformat-xml = { module = "com.fasterxml.jackson.dataformat:jackson-dataformat-xml", version.ref = "buildToolFloor-jackson" }
+buildToolFloor-jackson-module-kotlin = { module = "com.fasterxml.jackson.module:jackson-module-kotlin", version.ref = "buildToolFloor-jackson" }
 buildToolFloor-jdom2 = { module = "org.jdom:jdom2", version.ref = "buildToolFloor-jdom2" }
 buildToolFloor-jose4j = { module = "org.bitbucket.b_c:jose4j", version.ref = "buildToolFloor-jose4j" }
 buildToolFloor-netty-codec-http2 = { module = "io.netty:netty-codec-http2", version.ref = "buildToolFloor-netty" }
