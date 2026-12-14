@@ -13,7 +13,7 @@ android-targetSdk = "37"
 # from the Compose BOM: Material 3 Expressive shipped in material3 1.5.0, which the BOM carries
 # since 2026.11.01, so nothing pins it over the BOM any more.
 androidx-activity = "1.13.0"
-androidx-compose-bom = "2026.11.01"
+androidx-compose-bom = "2026.12.00"
 androidx-compose-material3-adaptive = "1.3.0"
 androidx-core = "1.19.1"
 androidx-exifinterface = "1.4.2"
