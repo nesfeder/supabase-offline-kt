@@ -79,6 +79,8 @@ internal class MutationQueueReplayer(
     private val uploadSends: QueuedUploadSends? = null,
     /** Whether a write that keeps failing by its own fault is set aside. */
     private val setsAsideFailingWrites: Boolean = false,
+    /** Told of a write sent at once whose failure left it queued, so that it is tried again. */
+    private val sendFailed: (Exception) -> Unit = {},
 ) {
 
     /** What the replay passes and the sends at the head share; see [SendState]. */
@@ -149,6 +151,7 @@ internal class MutationQueueReplayer(
             networkAccess = networkAccess,
             currentIdentity = currentIdentity,
             identityOfToken = identityOfToken,
+            sendFailed = sendFailed,
             engineLogger = engineLogger,
         )
 

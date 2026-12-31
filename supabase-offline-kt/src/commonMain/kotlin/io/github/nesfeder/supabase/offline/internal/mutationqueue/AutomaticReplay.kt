@@ -20,19 +20,25 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Runs the replay passes the engine starts on its own, coalesced and backed off: after a write is
  * queued behind pending ones, after a write sent, refused or discarded leaves more pending, after a
  * rejected write is retried, when the session settles into an identity with mutations queued, when
- * the network comes back, and once when a client without Auth opens with mutations queued.
+ * the network comes back, once when a client without Auth opens with mutations queued, and, with
+ * [retriesFailures], after a send that failed for a reason that may pass.
  *
  * - **Coalesced:** requests are conflated. At most one pass runs and at most one more is waiting,
  *   however many requests arrive meanwhile, so a burst of writes queued behind the head starts one
  *   pass, not one per write.
- * - **One attempt:** a pass makes one attempt at the head of the queue; nothing here retries it. A
- *   pass runs only when something asked for one, and never while network access is off.
+ * - **One attempt:** a pass makes one attempt at the head of the queue, and none runs while network
+ *   access is off.
+ * - **Tried again:** with [retriesFailures], a pass that stopped on a failure that may pass, and a
+ *   write sent at once that such a failure left queued ([sendFailed]), ask for the next pass once
+ *   the wait below is over, unless the monitor says offline by then: the network coming back asks
+ *   then. A pass that finds nothing queued ends it, so an empty queue starts no timer.
  * - **One failed attempt per offline period:** while the monitor says offline a pass still runs,
  *   because a monitor can be wrong; once one fails for want of a connection, no more run, and none
  *   grows the wait, until the network comes back, the session settles or the app syncs (each calls
@@ -44,7 +50,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   [initialBackoff], doubling up to [maxBackoff] — and a pass that ends any other way resets the
  *   wait. So a write the server keeps failing is not hammered by every write queued behind it. A
  *   `Retry-After` the server sent with the failure makes the wait at least that long, up to
- *   [maxRetryAfter].
+ *   [maxRetryAfter]. Up to a quarter of the backoff is added to each wait, by chance, so the
+ *   devices one outage stopped do not come back at once.
  * - **Cut short by an edge:** a reconnection or a settled session ([requestPassOnEdge]) ends the
  *   wait at once and resets it, but never before a server's `Retry-After` has passed.
  *
@@ -62,6 +69,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * @property networkStatus The network as the client sees it now: no pass runs while it is
  *   [NetworkStatus.DISABLED], and one failed attempt per offline period while it is
  *   [NetworkStatus.OFFLINE].
+ * @property retriesFailures Whether a failed send asks for the next pass by itself.
+ * @property chance A number from 0 to 1, drawn for each wait: how much of the quarter it adds.
  * @property pass Runs one replay pass.
  */
 internal class AutomaticReplay(
@@ -72,6 +81,8 @@ internal class AutomaticReplay(
     private val maxRetryAfter: Duration = 1.hours,
     private val clock: Clock = Clock.System,
     private val networkStatus: () -> NetworkStatus = { NetworkStatus.UNKNOWN },
+    private val retriesFailures: Boolean = false,
+    private val chance: () -> Double = { 0.0 },
     private val pass: suspend () -> SyncReport,
 ) {
 
@@ -79,6 +90,9 @@ internal class AutomaticReplay(
 
     /** A reconnection or a settled session since the last pass began: it cuts a wait short. */
     private val edges = Channel<Unit>(Channel.CONFLATED)
+
+    /** The failure of the last write sent outside [pass], until a pass or a wait answers it. */
+    private val failures = Channel<Throwable>(Channel.CONFLATED)
 
     /**
      * Set when a pass made while the monitor said offline failed for want of a connection: no more
@@ -104,6 +118,26 @@ internal class AutomaticReplay(
     }
 
     /**
+     * Tells of a send made outside [pass], a write's own or the app's sync, that [cause] left
+     * queued: with [retriesFailures] a pass follows after the wait a failed pass is given. Returns
+     * at once.
+     */
+    fun sendFailed(cause: Throwable) {
+        if (!retriesFailures || isKnownOffline()) return
+        failures.trySend(cause)
+        worker.start()
+    }
+
+    /** Whether a send now would fail: the monitor says offline, or network access is off. */
+    private fun isKnownOffline(): Boolean =
+        when (networkStatus()) {
+            NetworkStatus.OFFLINE,
+            NetworkStatus.DISABLED -> true
+            NetworkStatus.ONLINE,
+            NetworkStatus.UNKNOWN -> false
+        }
+
+    /**
      * Starts a new offline period: the next pass asked for while the monitor says offline runs. The
      * app's sync, a reconnection and a settled session call it, whether or not a pass follows.
      */
@@ -114,7 +148,18 @@ internal class AutomaticReplay(
     private suspend fun runPasses() {
         var backoff = Duration.ZERO
         while (true) {
-            requests.receive()
+            val failedSend =
+                select<Throwable?> {
+                    requests.onReceive { null }
+                    failures.onReceive { cause -> cause }
+                }
+            if (failedSend != null) {
+                backoff = waitOut(grown(backoff), retryAfterOf(failedSend))
+                if (!isKnownOffline()) requests.trySend(Unit)
+                continue
+            }
+            // The pass about to run is the next try of a write that failed before it
+            failures.tryReceive()
             // The pass about to run answers any edge so far, and the wait starts over after it
             if (edges.tryReceive().isSuccess) {
                 backoff = Duration.ZERO
@@ -136,20 +181,30 @@ internal class AutomaticReplay(
                 offlineAttemptFailed.store(true)
                 continue
             }
-            backoff =
-                if (report == null || report.stop.isWorthWaitingOut()) {
-                    if (backoff == Duration.ZERO) initialBackoff else minOf(backoff * 2, maxBackoff)
-                } else {
-                    Duration.ZERO
-                }
-            val serverAskedFor = report?.retryAfterOrNull()?.let { minOf(it, maxRetryAfter) }
-            if (serverAskedFor != null) delay(serverAskedFor)
-            val rest = backoff - (serverAskedFor ?: Duration.ZERO)
-            if (rest > Duration.ZERO) {
-                val cut = withTimeoutOrNull(rest) { edges.receive() } != null
-                if (cut) backoff = Duration.ZERO
-            }
+            val failed = report == null || report.stop.isWorthWaitingOut()
+            val cause = (report?.stop as? SyncStop.TransientFailure)?.cause
+            backoff = waitOut(if (failed) grown(backoff) else Duration.ZERO, retryAfterOf(cause))
+            if (failed && retriesFailures && !isKnownOffline()) requests.trySend(Unit)
         }
+    }
+
+    /** The backoff after one more failure than [backoff] follows. */
+    private fun grown(backoff: Duration): Duration =
+        if (backoff == Duration.ZERO) initialBackoff else minOf(backoff * 2, maxBackoff)
+
+    /**
+     * Waits for [backoff] and a chance part of it, and at least for [serverAskedFor], which an edge
+     * does not cut short as it does the rest.
+     *
+     * @return the backoff the next failure grows: none after an edge.
+     */
+    private suspend fun waitOut(backoff: Duration, serverAskedFor: Duration?): Duration {
+        val chancePart = backoff * CHANCE_SHARE * chance()
+        if (serverAskedFor != null) delay(serverAskedFor)
+        val rest = maxOf(backoff - (serverAskedFor ?: Duration.ZERO), Duration.ZERO) + chancePart
+        if (rest == Duration.ZERO) return backoff
+        val cut = withTimeoutOrNull(rest) { edges.receive() } != null
+        return if (cut) Duration.ZERO else backoff
     }
 
     /** One pass's report, or `null` when it threw: logged, and waited out as a failure. */
@@ -165,11 +220,11 @@ internal class AutomaticReplay(
             null
         }
 
-    /** The wait the server asked for with the failure that stopped this pass, if any. */
-    private fun SyncReport.retryAfterOrNull(): Duration? =
-        (stop as? SyncStop.TransientFailure)?.cause?.retryAfterOrNull {
-            clock.now().toEpochMilliseconds()
-        }
+    /** The wait the server asked for with [failure], if any, up to [maxRetryAfter]. */
+    private fun retryAfterOf(failure: Throwable?): Duration? =
+        failure
+            ?.retryAfterOrNull { clock.now().toEpochMilliseconds() }
+            ?.let { asked -> minOf(asked, maxRetryAfter) }
 
     /** Whether the pass stopped because the network could not be reached. */
     private fun SyncReport.failedForWantOfAConnection(): Boolean =
@@ -178,4 +233,9 @@ internal class AutomaticReplay(
     /** Whether a pass that stopped this way stopped on a failure worth waiting out. */
     private fun SyncStop?.isWorthWaitingOut(): Boolean =
         this is SyncStop.TransientFailure || this is SyncStop.HeldBehindEarlierMutations
+
+    private companion object {
+        /** How much of a backoff chance may add to it. */
+        const val CHANCE_SHARE = 0.25
+    }
 }

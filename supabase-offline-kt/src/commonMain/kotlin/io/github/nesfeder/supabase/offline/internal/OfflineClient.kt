@@ -102,6 +102,7 @@ import io.github.nesfeder.supabase.offline.internal.storage.renderImagePathOf
 import io.github.nesfeder.supabase.offline.internal.storage.syncFileToDisk
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -439,18 +440,22 @@ internal class OfflineClient(
             identityOfToken = sessionIdentity.tokenIdentity?.let { source -> source::identityOf },
             uploadSends = queuedUploads,
             setsAsideFailingWrites = config.setAsideFailingWrites,
+            // Read when a send fails, by when it is built
+            sendFailed = { cause -> automaticReplay.sendFailed(cause) },
         )
 
     /**
      * Runs the replay passes the engine starts on its own, in the client's scope so [close] stops
      * them.
      */
-    private val automaticReplay =
+    private val automaticReplay: AutomaticReplay =
         AutomaticReplay(
             scope = clientScope,
             engineLogger = engineLogger,
             clock = clock,
             networkStatus = { networkAccess.status },
+            retriesFailures = autoSync,
+            chance = Random::nextDouble,
         ) {
             mutationQueueReplayer.sync()
         }
@@ -944,6 +949,11 @@ internal class OfflineClient(
             // The app's own attempt: the library may try once more by itself while offline
             automaticReplay.allowAnOfflineAttempt()
             val report = mutationQueueReplayer.syncWaitingOutOtherSenders(table)
+            when (val stop = report.stop) {
+                is SyncStop.TransientFailure -> automaticReplay.sendFailed(stop.cause)
+                is SyncStop.HeldBehindEarlierMutations -> automaticReplay.sendFailed(stop.cause)
+                else -> Unit
+            }
             // A pass that could not tell whose queue it was counted every user's: count the shown
             val remaining =
                 when (report.stop) {

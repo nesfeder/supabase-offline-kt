@@ -35,6 +35,8 @@ internal class HeadSender(
     private val currentIdentity: suspend () -> QueueIdentity?,
     /** Whose a request's bearer token is; `null` when the session decides it. */
     private val identityOfToken: ((token: String?) -> QueueIdentity?)?,
+    /** Told of a failed send that left its write queued, so that it is tried again. */
+    private val sendFailed: (Exception) -> Unit,
     private val engineLogger: EngineLogger,
 ) {
 
@@ -99,13 +101,17 @@ internal class HeadSender(
                                 )
                                 HeadSendOutcome.NotAtHead
                             } else {
-                                headFailureOutcome(
-                                    mutationId,
-                                    sent,
-                                    newlyUnconfirmed,
-                                    generation,
-                                    staysQueuedOnAnswer,
-                                )
+                                headFailureOutcome<T>(
+                                        mutationId,
+                                        sent,
+                                        newlyUnconfirmed,
+                                        generation,
+                                        staysQueuedOnAnswer,
+                                    )
+                                    .also { outcome ->
+                                        if (outcome is HeadSendOutcome.StaysQueued)
+                                            sendFailed(outcome.cause)
+                                    }
                             }
                         }
                 }
