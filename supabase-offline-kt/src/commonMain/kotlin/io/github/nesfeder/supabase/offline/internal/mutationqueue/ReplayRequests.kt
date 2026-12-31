@@ -62,8 +62,11 @@ internal class ReplayRequests(
         ) : Prepared {
 
             /** What a send of [sent] asks back: the key, the version and the columns it sets. */
-            fun returnedColumns(sent: JsonObject?): Columns =
-                selectedColumns(keyColumns + versionColumn + sent?.keys.orEmpty())
+            fun returnedColumns(sent: JsonObject?): Columns = selectedColumns(returnedKeys(sent))
+
+            /** The names of [returnedColumns]. */
+            fun returnedKeys(sent: JsonObject?): List<String> =
+                keyColumns + versionColumn + sent?.keys.orEmpty()
 
             /** What the read by key asks for: [returnedColumns] and the filter's other columns. */
             fun readColumns(sent: JsonObject?): Columns =

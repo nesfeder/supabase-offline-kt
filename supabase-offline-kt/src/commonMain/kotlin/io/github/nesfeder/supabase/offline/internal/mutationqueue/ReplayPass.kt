@@ -152,6 +152,9 @@ internal class ReplayPass(
 
         data object Skip : Claim
 
+        /** It left the queue for the rejected list, to wait there for a set-aside write. */
+        data class SetAside(val entry: StoredRejection) : Claim
+
         data class Stop(val stop: SyncStop?) : Claim
     }
 
@@ -159,7 +162,8 @@ internal class ReplayPass(
      * Claims [candidate], the next of [identity]'s mutations as the pass loaded them, or says why
      * the pass ends. Nothing earlier may still be in flight, so order holds across concurrent
      * senders; and a pass for one [table] stops at a write that has an earlier one of [identity]
-     * still queued, in another table, so it never overtakes it. Caller holds [sendLock].
+     * still queued, in another table, so it never overtakes it. One that waits for a set-aside
+     * write joins it on the rejected list instead. Caller holds [sendLock].
      *
      * @param pass The pass claiming it, recorded in [inFlight] as its sender.
      */
@@ -183,6 +187,11 @@ internal class ReplayPass(
                 mutationQueue.hasEarlierPendingMutation(candidate.id, identity.storedValue)
         )
             return Claim.Stop(SyncStop.HeldBehindOtherTables(candidate.id))
+        when (val join = mutationQueue.joinSetAside(candidate.id)) {
+            SetAsideJoin.NotWaiting -> Unit
+            is SetAsideJoin.Joined -> return Claim.SetAside(join.entry)
+            SetAsideJoin.NoRoom -> return Claim.Stop(listFull(candidate))
+        }
         inFlight.update { sending -> sending + (candidate.id to pass) }
         return Claim.Send(current)
     }
@@ -277,6 +286,10 @@ internal class ReplayPass(
                         break
                     }
                     Claim.Skip -> continue
+                    is Claim.SetAside -> {
+                        progress.rejected += claim.entry
+                        continue
+                    }
                     is Claim.Send -> claim.mutation
                 }
             // The in-flight mark is released with the outcome recorded, so no other sender can
@@ -380,12 +393,13 @@ internal class ReplayPass(
             }
 
             is ReplayOutcome.Synced -> {
-                sendState.forgetSchemaCacheMisses(mutation.id)
+                sendState.forgetCountedFailures(mutation.id)
                 mutationQueue.recordReplayed(
                     id = mutation.id,
                     table = mutation.table,
                     returnedRows = outcome.returnedRows,
                     owner = mutation.owner,
+                    takesVersion = !outcome.hidesOtherChanges,
                 )
                 syncedTables += mutation.table
                 engineLogger.debug { "Synced ${mutation.operation} mutation for ${mutation.table}" }
@@ -393,7 +407,7 @@ internal class ReplayPass(
             }
 
             ReplayOutcome.KeptServer -> {
-                sendState.forgetSchemaCacheMisses(mutation.id)
+                sendState.forgetCountedFailures(mutation.id)
                 mutationQueue.dropKeptServerMutation(mutation.id)
                 engineLogger.info {
                     "Dropped a queued ${mutation.operation} on ${mutation.table}: the server's row stands"
@@ -403,7 +417,7 @@ internal class ReplayPass(
 
             is ReplayOutcome.Conflicted ->
                 try {
-                    sendState.forgetSchemaCacheMisses(mutation.id)
+                    sendState.forgetCountedFailures(mutation.id)
                     val parked = mutationQueue.parkConflictedMutation(mutation, outcome.parked)
                     parked?.let { entry -> conflicted += entry }
                     if (parked == null) listFull(mutation) else null
@@ -437,7 +451,7 @@ internal class ReplayPass(
 
             is ReplayOutcome.SchemaCacheMiss ->
                 if (sendState.schemaCacheMissReachesBound(mutation.id)) {
-                    sendState.forgetSchemaCacheMisses(mutation.id)
+                    sendState.forgetCountedFailures(mutation.id)
                     val serverError = serverErrorOf(outcome.cause)
                     recordOutcome(
                         mutation,
@@ -493,7 +507,7 @@ internal class ReplayPass(
                         "${mutation.table} and the writes that wait for it; keeping them queued"
                 }
             } else {
-                entries.forEach { entry -> sendState.forgetSchemaCacheMisses(entry.id) }
+                entries.forEach { entry -> sendState.forgetCountedFailures(entry.id) }
                 rejected += entries
                 engineLogger.warning {
                     "Set aside a failing ${mutation.operation} on ${mutation.table} with " +
@@ -604,11 +618,15 @@ internal sealed interface ReplayOutcome {
      * @property returnedRows the rows the server returned, which later guarded writes to them take
      *   as their base.
      * @property conflictResolved whether its row had moved and the conflict policy settled it.
+     * @property hidesOtherChanges whether it was a set-aside write whose row had moved on columns
+     *   it does not set: a later write that took the returned version as its base would no longer
+     *   see that move.
      */
     data class Synced(
         val rowsWereOnServer: Boolean,
         val returnedRows: List<JsonObject> = emptyList(),
         val conflictResolved: Boolean = false,
+        val hidesOtherChanges: Boolean = false,
     ) : ReplayOutcome
 
     /** Its row moved or went, and the conflict policy let the server's row stand: dropped. */

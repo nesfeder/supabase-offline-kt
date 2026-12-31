@@ -60,6 +60,10 @@ internal class GuardedReplay(
      * back. Rows back mean it applied; none, and one read of the row by key tells a policy denial,
      * a lost answer, a row the filter no longer reaches, a stale base, a gone row and a moved one,
      * which [conflictPolicy] settles, in at most [MAX_CONFLICT_ROUNDS] sends before it is parked.
+     *
+     * A write that was set aside and is sent again is older than what the server's row took since,
+     * so [conflictPolicy], whose default keeps the local side, is not asked: a row gone, or moved
+     * on a column the write sets, or moved at all under a DELETE, parks it at once.
      */
     suspend fun replayGuarded(
         mutation: MutationRow,
@@ -102,7 +106,12 @@ internal class GuardedReplay(
                 patchCacheAfterReplay(table) { patcher ->
                     patcher.patchReturnedRows(table, sentBody, result.data, startedAtTick)
                 }
-                return ReplayOutcome.Synced(false, returned, conflictResolved = resolved)
+                return ReplayOutcome.Synced(
+                    false,
+                    returned,
+                    conflictResolved = resolved,
+                    hidesOtherChanges = mutation.wasSetAside && round > 1,
+                )
             }
 
             // No row matched: one read of it by key tells why
@@ -165,7 +174,16 @@ internal class GuardedReplay(
                                     readStartedAtTick,
                                 )
                             }
-                            return ReplayOutcome.Synced(true, listOf(server), resolved)
+                            // The read may carry other columns the filter names: not this write's
+                            val written = server.filterKeys { column ->
+                                column in guarded.returnedKeys(sentBody)
+                            }
+                            return ReplayOutcome.Synced(
+                                true,
+                                listOf(if (mutation.wasSetAside) JsonObject(written) else server),
+                                resolved,
+                                hidesOtherChanges = mutation.wasSetAside,
+                            )
                         }
                         else -> movedCase(mutation, base, sentBody, server, serverVersion)
                     }
@@ -179,6 +197,8 @@ internal class GuardedReplay(
                 precondition = case.serverVersion
                 continue
             }
+            if (mutation.wasSetAside)
+                return park(case, HELD_REASON, versionColumn, readStartedAtTick)
             when (val decision = decide(case, pass)) {
                 ConflictDecision.KeepLocal -> {
                     if (case !is ConflictCase.Moved)

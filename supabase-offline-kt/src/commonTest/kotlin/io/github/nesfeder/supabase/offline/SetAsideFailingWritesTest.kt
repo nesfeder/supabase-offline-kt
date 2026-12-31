@@ -308,6 +308,26 @@ class SetAsideFailingWritesTest {
     }
 
     @Test
+    fun a_schema_cache_miss_does_not_count_toward_setting_aside() = runTest {
+        // Given — four misses while a migration's cache reloads
+        val client = client()
+        client.from(LISTS).insert(row(POISON))
+        online = true
+        val broken = poison
+        poison = { postgrestError(HttpStatusCode.NotFound, code = "PGRST205") }
+        client.passes(4)
+
+        // When — then four failures of its own
+        poison = broken
+        client.passes(4)
+
+        // Then — the fifth decides
+        assertEquals(emptyList(), client.rejectedMutationList())
+        client.passes(1)
+        assertEquals(1, client.rejectedMutationList().size)
+    }
+
+    @Test
     fun more_than_the_list_may_keep_for_good_stays_queued() = runTest {
         // Given — a poisoned list and sixty items in it
         val client = client()

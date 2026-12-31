@@ -374,6 +374,8 @@ internal class MutationQueue(
      * ([MutationDao.pendingGuardedAfter]), and decodes a filter only for those.
      *
      * @param owner The completed mutation's owner, as stored; `null` for a mutation with none.
+     * @param takesVersion Whether the bases take the row's version too; without it a later write
+     *   still finds what else changed on the server ([ReplayOutcome.Synced.hidesOtherChanges]).
      * @return Whether any base moved.
      */
     private suspend fun forwardBases(
@@ -381,6 +383,7 @@ internal class MutationQueue(
         afterId: Long,
         rows: List<JsonObject>,
         owner: String?,
+        takesVersion: Boolean = true,
     ): Boolean {
         val versionColumn = versionColumns.of(table) ?: return false
         if (rows.isEmpty()) return false
@@ -402,13 +405,17 @@ internal class MutationQueue(
                 pinnedRowKeyOf(filter, keyColumns)?.let { pinned -> keyOf(pinned, keyColumns) }
                     ?: return@forEach
             val returned = returnedByKey[key] ?: return@forEach
-            val version = versionTextOf(returned[versionColumn]) ?: return@forEach
+            val returnedVersion = versionTextOf(returned[versionColumn]) ?: return@forEach
+            val version =
+                (if (takesVersion) returnedVersion else pending.baseVersion) ?: return@forEach
             val earlier = parsedBaseOf(pending.baseJson)
-            val refreshed =
-                earlier.keys.associateWith { column ->
-                    returned[column] ?: earlier.getValue(column)
-                } + (versionColumn to returned.getValue(versionColumn))
-            mutationDao.updateBase(pending.id, version, JsonObject(refreshed).toString())
+            val refreshed = earlier.mapValues { (column, value) ->
+                if (column == versionColumn) value else returned[column] ?: value
+            }
+            val base =
+                if (takesVersion) refreshed + (versionColumn to returned.getValue(versionColumn))
+                else refreshed
+            mutationDao.updateBase(pending.id, version, JsonObject(base).toString())
             forwarded = true
         }
         return forwarded
@@ -677,8 +684,22 @@ internal class MutationQueue(
      * @return The misses counted so far; `0` when the mutation is gone.
      */
     suspend fun recordSchemaCacheMiss(id: Long): Int = mutationQueueMutex.withLock {
-        mutationDao.recordSchemaCacheMiss(id)
-        mutationDao.byId(id)?.schemaCacheMisses ?: 0
+        val row = mutationDao.byId(id) ?: return@withLock 0
+        val counted = row.copy(schemaCacheMisses = row.tallyWithSchemaMiss())
+        mutationDao.updateReplayTally(id, counted.schemaCacheMisses)
+        counted.schemaMisses
+    }
+
+    /**
+     * Counts one more replay of mutation [id] that the database failed for what the write is.
+     *
+     * @return The failures counted so far; `0` when the mutation is gone.
+     */
+    suspend fun recordOwnFault(id: Long): Int = mutationQueueMutex.withLock {
+        val row = mutationDao.byId(id) ?: return@withLock 0
+        val counted = row.copy(schemaCacheMisses = row.tallyWithOwnFault())
+        mutationDao.updateReplayTally(id, counted.schemaCacheMisses)
+        counted.ownFaults
     }
 
     /**
@@ -833,23 +854,75 @@ internal class MutationQueue(
             mutationDao.pendingAll().filter { row ->
                 row.id > mutation.id && row.owner == mutation.owner
             }
-        val group = listOf(mutation) + writesThatWaitFor(mutation, later, primaryKeys)
-        val entries = group.map { row ->
-            if (row === mutation) rejectionOf(row, message, serverError, setAsideWith = mutation.id)
-            else rejectionOf(row, WAITS_FOR_SET_ASIDE_REASON, null, setAsideWith = mutation.id)
-        }
-        val (rejectedRow, list) = rejectedList.setAsideRowWith(entries) ?: return@withLock null
+        val group = listOf(mutation) + writesThatWaitFor(listOf(mutation), later, primaryKeys)
+        moveToSetAside(
+            group.map { row ->
+                if (row === mutation)
+                    rejectionOf(row, message, serverError, setAsideWith = mutation.id)
+                else rejectionOf(row, WAITS_FOR_SET_ASIDE_REASON, null, setAsideWith = mutation.id)
+            }
+        )
+    }
+
+    /**
+     * Moves the queued writes [entries] stand for to the rejected list, in one transaction. Caller
+     * holds the queue lock.
+     *
+     * @return The persisted entries; `null`, with nothing changed, when the list cannot keep every
+     *   one of them whole.
+     */
+    private suspend fun moveToSetAside(entries: List<StoredRejection>): List<StoredRejection>? {
+        val (rejectedRow, list) = rejectedList.setAsideRowWith(entries) ?: return null
         // Loaded first, so the change below reaches it.
         unconfirmedSends()
-        val ids = group.mapTo(HashSet()) { row -> row.id }
+        val ids = entries.mapTo(HashSet()) { entry -> entry.id }
         mutationDao.runInTransaction {
             queryCacheDao.upsert(rejectedRow)
             ids.forEach { id -> mutationDao.deleteById(id) }
         }
         rejectedList.rejectedWritten(list)
         unconfirmedSendIds.update { current -> current?.minus(ids) }
-        noteMutationsChanged(group.mapTo(HashSet()) { row -> row.table })
-        list.entries.filter { stored -> stored.id in ids }
+        noteMutationsChanged(entries.mapTo(HashSet()) { entry -> entry.table })
+        return list.entries.filter { stored -> stored.id in ids }
+    }
+
+    /**
+     * Whether pending mutation [id] has to wait for a write on the rejected list that was set
+     * aside: it touches the row of one, or names a row one creates ([writesThatWaitFor]). Sent now,
+     * it would find no row, or be replaced by the older write once that is retried.
+     */
+    suspend fun waitsForSetAside(id: Long): Boolean = mutationQueueMutex.withLock {
+        setAsideGroupOf(id) != null
+    }
+
+    /**
+     * Moves pending mutation [id] to the rejected list, into the group of the set-aside write it
+     * waits for ([waitsForSetAside]), so a retry sends it after that one. The caller holds the send
+     * lock, so it is not on the wire.
+     */
+    suspend fun joinSetAside(id: Long): SetAsideJoin = mutationQueueMutex.withLock {
+        val (row, group) = setAsideGroupOf(id) ?: return@withLock SetAsideJoin.NotWaiting
+        val entry = rejectionOf(row, WAITS_FOR_SET_ASIDE_REASON, null, setAsideWith = group)
+        moveToSetAside(listOf(entry))?.let { stored -> SetAsideJoin.Joined(stored.single()) }
+            ?: SetAsideJoin.NoRoom
+    }
+
+    /**
+     * Pending mutation [id] with the group it waits for, the newest when it waits for several;
+     * `null` when it waits for none. Reads no row while nothing is set aside. Caller holds the
+     * queue lock.
+     */
+    private suspend fun setAsideGroupOf(id: Long): Pair<MutationRow, Long>? {
+        val listed = rejectedList.rejections().filter { entry -> entry.setAsideWith != null }
+        if (listed.isEmpty()) return null
+        val row = pendingMutation(id) ?: return null
+        val awaited = listed.lastOrNull { entry ->
+            val member = entry.toRequeuedRow(entry.createdAtMs, entry.owner)
+            entry.owner == row.owner &&
+                member != null &&
+                writesThatWaitFor(listOf(member), listOf(row), primaryKeys).isNotEmpty()
+        }
+        return awaited?.setAsideWith?.let { group -> row to group }
     }
 
     /**
@@ -857,7 +930,9 @@ internal class MutationQueue(
      * [identity], in one transaction with the list entry's removal. A write that was set aside goes
      * back with every write still listed that was set aside with it, in their order; the one that
      * kept failing is set aside again at its next such failure, so a retry never holds the queue
-     * for long.
+     * for long. A write made since that waits for them and is still queued moves behind them, under
+     * a new id: they are older, and must not replace it. None of those is on the wire, since no
+     * sender takes a write that waits for one on the list ([waitsForSetAside]).
      *
      * @param id The rejected mutation's id.
      * @param identity The stored value of the identity asking, or `null` to skip ownership checks.
@@ -882,19 +957,44 @@ internal class MutationQueue(
                 val row =
                     member.toRequeuedRow(createdAtMs = nowMillis(), owner = identity)
                         ?: return@withLock null
-                if (member.id == member.setAsideWith)
-                    row.copy(schemaCacheMisses = OWN_FAULT_BOUND - 1)
-                else row
+                when (member.setAsideWith) {
+                    null -> row
+                    member.id ->
+                        row.copy(schemaCacheMisses = tallyAfterSetAside(OWN_FAULT_BOUND - 1))
+                    else -> row.copy(schemaCacheMisses = tallyAfterSetAside(0))
+                }
             }
+            val overtaken =
+                if (entry.setAsideWith == null) emptyList()
+                else
+                    writesThatWaitFor(
+                        rows,
+                        mutationDao.pendingAll().filter { row -> row.owner == identity },
+                        primaryKeys,
+                    )
             val (rejectedRow, list) =
                 rejectedList.rejectedRowWithout(group.mapTo(HashSet()) { it.id })
-            val newIds = mutationDao.inTransaction {
-                val inserted = rows.map { row -> mutationDao.insert(row) }
-                queryCacheDao.upsert(rejectedRow)
-                inserted
-            }
+            // Loaded first, so the change below reaches it.
+            unconfirmedSends()
+            val overtakenIds = overtaken.mapTo(HashSet()) { row -> row.id }
+            val (newIds, movedIds) =
+                mutationDao.inTransaction {
+                    val inserted = rows.map { row -> mutationDao.insert(row) }
+                    overtakenIds.forEach { overtakenId -> mutationDao.deleteById(overtakenId) }
+                    val moved = overtaken.map { row -> mutationDao.insert(row.copy(id = 0)) }
+                    queryCacheDao.upsert(rejectedRow)
+                    inserted to moved
+                }
             rejectedList.rejectedWritten(list)
-            noteMutationsChanged(rows.mapTo(HashSet()) { row -> row.table })
+            unconfirmedSendIds.update { current ->
+                current?.let { ids ->
+                    val stillUnconfirmed = movedIds.filterIndexed { index, _ ->
+                        overtaken[index].id in ids
+                    }
+                    ids - overtakenIds + stillUnconfirmed
+                }
+            }
+            noteMutationsChanged((rows + overtaken).mapTo(HashSet()) { row -> row.table })
             newIds[group.indexOfFirst { member -> member.id == id }]
         }
 
@@ -1255,12 +1355,14 @@ internal class MutationQueue(
      * [owner]'s later guarded writes to those rows take them as their base.
      *
      * @param owner The replayed mutation's owner, as stored; `null` for a mutation with none.
+     * @param takesVersion Whether they take the rows' version too ([forwardBases]).
      */
     suspend fun recordReplayed(
         id: Long,
         table: String,
         returnedRows: List<JsonObject>,
         owner: String?,
+        takesVersion: Boolean = true,
     ) {
         freshness.advanceLocalWriteWatermark(table)
         mutationQueueMutex.withLock {
@@ -1274,7 +1376,13 @@ internal class MutationQueue(
             mutationDao.runInTransaction {
                 mutationDao.markSynced(id = id, syncedAtMs = nowMillis(), syncSequence = sequence)
                 rejected?.let { (row, _) -> queryCacheDao.upsert(row) }
-                forwardBases(table, afterId = id, rows = returnedRows, owner = owner)
+                forwardBases(
+                    table,
+                    afterId = id,
+                    rows = returnedRows,
+                    owner = owner,
+                    takesVersion = takesVersion,
+                )
             }
             latestSyncSequence = sequence
             unconfirmedSendIds.update { current -> current?.minus(id) }
@@ -1457,6 +1565,18 @@ internal class MutationQueue(
  * @property json The row's columns the write names, and the version column, as a JSON object.
  */
 internal class MutationBase(val version: String, val json: String)
+
+/** What became of a pending write offered to the set-aside writes it may wait for. */
+internal sealed interface SetAsideJoin {
+    /** It waits for none, or is no longer pending. */
+    data object NotWaiting : SetAsideJoin
+
+    /** It is on the rejected list with the write it waits for, as [entry]. */
+    data class Joined(val entry: StoredRejection) : SetAsideJoin
+
+    /** It waits for one, and the list cannot keep it whole: it stays queued. */
+    data object NoRoom : SetAsideJoin
+}
 
 /**
  * Rows a sent write's response carried, which later guarded writes to [table] queued after

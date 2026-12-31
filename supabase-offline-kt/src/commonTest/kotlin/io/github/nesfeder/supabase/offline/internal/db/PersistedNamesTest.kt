@@ -10,6 +10,9 @@ import io.github.nesfeder.supabase.offline.internal.mutationqueue.StoredConflict
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.StoredRejection
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.StoredServerError
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.VersionColumns
+import io.github.nesfeder.supabase.offline.internal.mutationqueue.ownFaults
+import io.github.nesfeder.supabase.offline.internal.mutationqueue.schemaMisses
+import io.github.nesfeder.supabase.offline.internal.mutationqueue.tallyAfterSetAside
 import io.github.nesfeder.supabase.offline.internal.postgrest.FilterDescriptor
 import io.github.nesfeder.supabase.offline.internal.postgrest.QueryShape
 import io.github.nesfeder.supabase.offline.internal.storage.PinnedFileRecords
@@ -444,6 +447,24 @@ class PersistedNamesTest {
             assertNotNull(queryCacheDao.getRow(RESERVED_TABLE_NAME, REJECTED_MUTATIONS_CACHE_KEY))
                 .payload
         assertTrue(payload.endsWith("""],"droppedCount":1}"""), payload.takeLast(40))
+    }
+
+    @Test
+    fun what_earlier_replays_left_on_a_write_is_stored_as_this_number() = runTest {
+        // Given
+        val queue = store.mutationQueue
+        queue.enqueueOwnedBy(null) { enqueueDelete(table = "todos", filter = null) }
+        val id = queue.allPendingMutations().single().id
+
+        // When — two schema-cache misses and three failures of its own
+        repeat(2) { queue.recordSchemaCacheMiss(id) }
+        repeat(3) { queue.recordOwnFault(id) }
+
+        // Then
+        val row = queue.allPendingMutations().single()
+        assertEquals(3_002, row.schemaCacheMisses)
+        assertEquals(listOf(2, 3), listOf(row.schemaMisses, row.ownFaults))
+        assertEquals(1_004_000, tallyAfterSetAside(ownFaults = 4))
     }
 
     @Test

@@ -15,10 +15,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * The writes among [later] that must leave the queue with [first] and come back with it, in their
- * order: those to a row it or another of them touches, and those that name a row it or another of
- * them creates, as a child row names its parent. Sent without it, they would reach the server out
- * of order, or be refused for a row that is not there.
+ * The writes among [later] that must leave the queue with [group] and come back with it, in their
+ * order: those to a row one of [group] or of them touches, and those that name a row one creates,
+ * as a child row names its parent. Sent without it, they would reach the server out of order, or be
+ * refused for a row that is not there.
  *
  * A write whose rows cannot be told (a filter that pins no key) is taken to touch every row of its
  * table. A created row is named by its key's values: text anywhere in the other write, a number or
@@ -26,21 +26,22 @@ import kotlinx.serialization.json.JsonPrimitive
  * small number means nothing by itself. It errs toward keeping writes together. Queued uploads are
  * never among them.
  *
- * @param later the same user's writes queued after [first], oldest first.
+ * @param later the same user's writes made after [group], oldest first.
  */
 internal fun writesThatWaitFor(
-    first: MutationRow,
+    group: List<MutationRow>,
     later: List<MutationRow>,
     primaryKeys: PrimaryKeys,
 ): List<MutationRow> {
-    val group = mutableListOf(touchedBy(first, primaryKeys))
+    if (later.isEmpty()) return emptyList()
+    val members = group.mapTo(mutableListOf()) { member -> touchedBy(member, primaryKeys) }
     val waiting = mutableListOf<MutationRow>()
     for (candidate in later) {
         if (candidate.isQueuedUpload) continue
         val touched = touchedBy(candidate, primaryKeys)
-        if (group.none { member -> member.isTouchedAgainBy(touched) || touched.names(member) })
+        if (members.none { member -> member.isTouchedAgainBy(touched) || touched.names(member) })
             continue
-        group += touched
+        members += touched
         waiting += candidate
     }
     return waiting

@@ -82,7 +82,8 @@ internal data class MutationRow(
 
     /**
      * How many replays PostgREST refused because its schema cache did not know the table or a
-     * column yet; the write is rejected once they reach the bound.
+     * column yet; the write is rejected once they reach the bound. It also holds what `ReplayTally`
+     * keeps of a write's other replays, and is read and written through it.
      */
     @ColumnInfo(name = "schema_cache_misses", defaultValue = "0") val schemaCacheMisses: Int = 0,
 
@@ -142,7 +143,7 @@ internal interface MutationDao {
      * bases of the later writes to that row with this, so it reads no body and no unguarded row.
      */
     @Query(
-        "SELECT id, filter_json, base_json, owner FROM mutation_cache " +
+        "SELECT id, filter_json, base_json, owner, base_version FROM mutation_cache " +
             "WHERE table_name = :table AND synced_at_ms IS NULL AND id > :afterId " +
             "AND base_version IS NOT NULL " +
             "AND ((:owner IS NULL AND owner IS NULL) OR owner = :owner) " +
@@ -267,9 +268,9 @@ internal interface MutationDao {
     @Query("SELECT COALESCE(MAX(sync_sequence), 0) FROM mutation_cache")
     suspend fun maxSyncSequence(): Long
 
-    /** Counts one more schema-cache miss for mutation [id]. */
-    @Query("UPDATE mutation_cache SET schema_cache_misses = schema_cache_misses + 1 WHERE id = :id")
-    suspend fun recordSchemaCacheMiss(id: Long)
+    /** Stores [tally] as mutation [id]'s [MutationRow.schemaCacheMisses]. */
+    @Query("UPDATE mutation_cache SET schema_cache_misses = :tally WHERE id = :id")
+    suspend fun updateReplayTally(id: Long, tally: Int)
 
     @Query("SELECT COUNT(*) FROM mutation_cache") suspend fun countAll(): Int
 
@@ -338,6 +339,7 @@ internal data class PendingGuardedMutation(
     @ColumnInfo(name = "filter_json") val filterJson: String?,
     @ColumnInfo(name = "base_json") val baseJson: String?,
     val owner: String?,
+    @ColumnInfo(name = "base_version") val baseVersion: String?,
 )
 
 /**

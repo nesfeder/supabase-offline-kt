@@ -55,13 +55,13 @@ internal class MutationQueueProjectionsScenario(
             // sequence; and the pending rows counted whatever their owner
             assertEquals(
                 listOf(
-                    PendingGuardedMutation(3, FILTER_JSON, BASE_JSON, USER_A),
-                    PendingGuardedMutation(9, FILTER_JSON, BASE_JSON, USER_A),
+                    PendingGuardedMutation(3, FILTER_JSON, BASE_JSON, USER_A, "v1"),
+                    PendingGuardedMutation(9, FILTER_JSON, BASE_JSON, USER_A, "v1"),
                 ),
                 usersGuardedAfterTwo,
             )
             assertEquals(
-                listOf(PendingGuardedMutation(6, FILTER_JSON, BASE_JSON, null)),
+                listOf(PendingGuardedMutation(6, FILTER_JSON, BASE_JSON, null, "v1")),
                 ownerlessGuarded,
             )
             assertEquals(listOf(SyncedMutationRef(10, 1), SyncedMutationRef(7, 2)), synced)

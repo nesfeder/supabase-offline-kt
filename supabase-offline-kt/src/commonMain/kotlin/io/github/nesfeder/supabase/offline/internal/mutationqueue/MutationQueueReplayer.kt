@@ -204,7 +204,7 @@ internal class MutationQueueReplayer(
         }
         sendLock.withLock {
             clear()
-            sendState.forgetSchemaCacheMisses()
+            sendState.forgetCountedFailures()
         }
     }
 
@@ -221,8 +221,8 @@ internal class MutationQueueReplayer(
     sealed interface HeadSendOutcome<out T> {
 
         /**
-         * It stays queued unsent: something is ahead of it, it is being sent, or the session moved
-         * on.
+         * It stays queued unsent: something is ahead of it, it waits for a set-aside write, it is
+         * being sent, or the session moved on.
          */
         data object NotAtHead : HeadSendOutcome<Nothing>
 
