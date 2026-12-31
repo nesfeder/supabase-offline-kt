@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/nesfeder/supabase-offline-swift",
       "state" : {
-        "revision" : "db5ce9fd05acd6e9498367e42dff4b3250878367",
-        "version" : "0.4.0"
+        "revision" : "2aba33402081c775cc25af5f2590de9e32a016ee",
+        "version" : "0.5.0"
       }
     },
     {
