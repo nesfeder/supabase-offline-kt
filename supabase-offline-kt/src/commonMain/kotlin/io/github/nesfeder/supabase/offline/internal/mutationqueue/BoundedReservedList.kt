@@ -111,6 +111,9 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
     /** [entry] within the per-entry bounds: its long texts trimmed, an oversized value dropped. */
     protected abstract fun bounded(entry: E): E
 
+    /** Whether [entry] never leaves the list to make room; none by default. */
+    protected open fun isKept(entry: E): Boolean = false
+
     /** Every entry, oldest first; an unreadable row is kept aside and reads empty. */
     protected suspend fun entries(): List<E> = measuredList().entries
 
@@ -154,9 +157,10 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
      * The list's row with [add] added as the newest entry (replacing an earlier entry with the same
      * id) and the entries with [removeId] and [removeIds] removed, bounded to
      * [MAX_REJECTED_MUTATIONS] entries and [MAX_REJECTED_LIST_CHARS] characters. [add] is trimmed
-     * to the per-entry bounds first; each entry that has to go is logged and counted. Only [add] is
-     * encoded to measure it: every other entry's size is kept beside it. Write the row in the
-     * caller's transaction, then commit it with [written]. Caller holds the queue lock.
+     * to the per-entry bounds first; each entry that has to go is logged and counted, the oldest
+     * that is not kept ([isKept]) first. Only [add] is encoded to measure it: every other entry's
+     * size is kept beside it. [addAll] adds several, in their order, in place of [add]. Write the
+     * row in the caller's transaction, then commit it with [written]. Caller holds the queue lock.
      *
      * @return The row and the new list, measured.
      */
@@ -164,36 +168,37 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
         add: E? = null,
         removeId: Long? = null,
         removeIds: Set<Long> = emptySet(),
+        addAll: List<E> = listOfNotNull(add),
     ): Pair<CachedQueryRow, MeasuredList<E, L>> {
+        val addedIds = addAll.mapTo(HashSet()) { entry -> entry.id }
         val current = measuredList()
         val entries = ArrayList<E>(current.entries.size + 1)
         val sizes = ArrayList<Int>(current.entries.size + 1)
         current.entries.forEachIndexed { index, entry ->
-            if (entry.id == removeId || entry.id in removeIds || entry.id == add?.id)
+            if (entry.id == removeId || entry.id in removeIds || entry.id in addedIds)
                 return@forEachIndexed
             entries += entry
             sizes += current.entrySizes[index]
         }
-        if (add != null) {
-            val entry = bounded(add)
+        addAll.forEach { added ->
+            val entry = bounded(added)
             entries += entry
             sizes += charactersOf(entry)
         }
         // The oldest leave while the list is over either bound
         var total = sizes.sum()
-        var first = 0
         var droppedCount = current.droppedCount
-        while (entries.size - first > MAX_REJECTED_MUTATIONS || total > MAX_REJECTED_LIST_CHARS) {
-            val dropped = entries[first]
+        while (entries.size > MAX_REJECTED_MUTATIONS || total > MAX_REJECTED_LIST_CHARS) {
+            val oldest = entries.indexOfFirst { entry -> !isKept(entry) }.coerceAtLeast(0)
+            val dropped = entries.removeAt(oldest)
             logger.warning {
                 "${kind.replaceFirstChar { it.uppercaseChar() }} list full: dropped $kind " +
                     "${dropped.operation} ${dropped.id} on ${dropped.table}"
             }
-            total -= sizes[first]
-            first++
+            total -= sizes.removeAt(oldest)
             droppedCount++
         }
-        val list = MeasuredList(listOf(entries.drop(first), droppedCount), sizes.drop(first))
+        val list = MeasuredList(listOf(entries, droppedCount), sizes)
         return rowOf(list.list) to list
     }
 

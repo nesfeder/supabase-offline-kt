@@ -126,8 +126,9 @@ sends that token whoever is signed in, so the owner check of
 | The server answers | The write |
 | --- | --- |
 | It accepts it | Leaves the queue; it stays in the overlay until the cached lists have been fetched again after it |
-| No connection, a `401`, `408`, `429` or any `5xx`, or a failure on the device | Stays queued, and the pass stops; `syncStatus.value.lastSyncError` says why |
+| No connection, a success that is not the server's (a portal's or a filter's page), a `401`, `408`, `429` or any `5xx`, or a failure on the device | Stays queued, and the pass stops; `syncStatus.value.lastSyncError` says why |
 | PostgREST's schema cache does not know the table or a column yet (`PGRST204`, `PGRST205`) | Stays queued, and the pass stops; the tenth refusal counted, each 30 seconds or more after the last and each from the write's own send or a pass a trigger asked for, rejects it ([above](#waiting-between-passes)) |
+| With [`setAsideFailingWrites`](../reference/configuration.md#setasidefailingwrites) on, the database itself fails it for what it is: a `5xx`, or a `401` for a role that may not write, with a SQLSTATE that does not name the server's own state | Stays queued, and the pass stops; the fifth such failure counted, each 30 seconds or more after the last, sets it aside on the rejected list with the later writes that wait for it, and the pass goes on ([Writes set aside](failures.md#writes-set-aside)) |
 | Any other `4xx` | Moves to the rejected list, and the pass goes on |
 | (The library can no longer replay it exactly as it was made) | Moves to the rejected list with no `serverError`, and the pass goes on |
 | No row at the version the device saw, on a table with a version column | One read by key tells the case: already applied or gone (synced), a policy denial (the rejected list), or a moved row, which the resolver settles: resent, dropped or parked on the conflicted list, and the pass goes on ([Conflicts and merging](conflicts.md#the-five-outcomes)) |

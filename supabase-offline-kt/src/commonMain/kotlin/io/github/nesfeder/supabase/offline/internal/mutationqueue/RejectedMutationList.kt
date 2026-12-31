@@ -32,6 +32,15 @@ internal const val MAX_REJECTED_TEXT_CHARS: Int = 4 * 1024
 /** The most characters the whole rejected list may take; the oldest entries go to stay under it. */
 internal const val MAX_REJECTED_LIST_CHARS: Int = 512 * 1024
 
+/**
+ * How many set-aside entries the list keeps. They never leave it to make room, so half of it stays
+ * for the writes the server refuses, whose oldest do.
+ */
+internal const val MAX_SET_ASIDE_MUTATIONS: Int = MAX_REJECTED_MUTATIONS / 2
+
+/** The most characters the set-aside entries may take, half the list's. */
+internal const val MAX_SET_ASIDE_CHARS: Int = MAX_REJECTED_LIST_CHARS / 2
+
 /** Version written into every reserved row, so a later format can recognize this one. */
 private const val REJECTED_MUTATION_LIST_FORMAT_VERSION: Int = 1
 
@@ -75,6 +84,9 @@ internal data class StoredServerError(
  * @property serverError The server's refusal, or `null` when the engine refused it locally.
  * @property bodyOmittedChars The body's length when it was too long to keep
  *   ([MAX_REJECTED_BODY_CHARS]); such an entry cannot be retried.
+ * @property setAsideWith The id of the write that kept failing by its own fault, for that write and
+ *   for each that was set aside to wait for it; `null` for a refused write. They are retried
+ *   together.
  */
 @Serializable
 internal data class StoredRejection(
@@ -94,6 +106,7 @@ internal data class StoredRejection(
     val message: String,
     val serverError: StoredServerError? = null,
     val bodyOmittedChars: Int? = null,
+    val setAsideWith: Long? = null,
 ) : ReservedListEntry {
     /**
      * The row this rejection re-queues as, at the tail: its stored fields, its base included, id
@@ -207,6 +220,29 @@ internal class RejectedMutationList(
     ): Pair<CachedQueryRow, MeasuredRejectionList> = rowWith(add, removeId, removeIds)
 
     /**
+     * The rejected-list row with the set-aside [entries] added, in their order, or `null` when it
+     * cannot keep them whole and for good: one's body is too long to keep, or the set-aside entries
+     * would take more than their share. Caller holds the queue lock, and writes the row as
+     * [rejectedRowWith]'s.
+     */
+    suspend fun setAsideRowWith(
+        entries: List<StoredRejection>
+    ): Pair<CachedQueryRow, MeasuredRejectionList>? {
+        if (entries.any { entry -> entry.bodyJson.length > MAX_REJECTED_BODY_CHARS }) return null
+        val (row, list) = rowWith(addAll = entries)
+        var count = 0
+        var characters = 0
+        list.entries.forEachIndexed { index, entry ->
+            if (isKept(entry)) {
+                count++
+                characters += list.entrySizes[index]
+            }
+        }
+        if (count > MAX_SET_ASIDE_MUTATIONS || characters > MAX_SET_ASIDE_CHARS) return null
+        return row to list
+    }
+
+    /**
      * Records that [list] was written.
      *
      * @param list The list the committed row holds, as [rejectedRowWith] measured it.
@@ -214,6 +250,8 @@ internal class RejectedMutationList(
     fun rejectedWritten(list: MeasuredRejectionList) {
         written(list)
     }
+
+    override fun isKept(entry: StoredRejection): Boolean = entry.setAsideWith != null
 
     override fun listOf(entries: List<StoredRejection>, droppedCount: Long): StoredRejectionList =
         StoredRejectionList(entries = entries, droppedCount = droppedCount)

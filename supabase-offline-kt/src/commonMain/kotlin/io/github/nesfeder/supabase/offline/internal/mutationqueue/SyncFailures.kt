@@ -15,6 +15,7 @@ import io.github.nesfeder.supabase.offline.internal.httpStatusOrNull
 import io.github.nesfeder.supabase.offline.internal.isNetworkOrConnectivityFailure
 import io.github.nesfeder.supabase.offline.internal.isPermanentMutationFailure
 import io.github.nesfeder.supabase.offline.internal.isStorageRefusal
+import io.github.nesfeder.supabase.offline.internal.isWritesOwnFault
 import io.github.nesfeder.supabase.offline.internal.logging.EngineLogger
 import io.github.nesfeder.supabase.offline.internal.postgrest.SendOutcome
 import io.github.nesfeder.supabase.offline.internal.postgrestCodeOrNull
@@ -180,6 +181,15 @@ private suspend fun classifyRowWriteFailure(
 
         failure.postgrestCodeOrNull() in SCHEMA_CACHE_MISS_CODES ->
             ReplayOutcome.SchemaCacheMiss(failure)
+
+        failure.isWritesOwnFault() -> {
+            engineLogger.warning {
+                "The database failed ${mutation.operation} on ${mutation.table} " +
+                    "(${failure.httpStatusOrNull()}, ${failure.postgrestCodeOrNull()}); " +
+                    "keeping it for a later sync"
+            }
+            ReplayOutcome.OwnFault(failure)
+        }
 
         failure.isPermanentMutationFailure() -> {
             val status = failure.httpStatusOrNull()

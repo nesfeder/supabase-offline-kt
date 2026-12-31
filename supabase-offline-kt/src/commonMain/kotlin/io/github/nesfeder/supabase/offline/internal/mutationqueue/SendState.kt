@@ -115,16 +115,38 @@ internal class SendState(
      * [SCHEMA_CACHE_MISS_BOUND]. Caller holds [sendLock].
      */
     suspend fun schemaCacheMissReachesBound(mutationId: Long): Boolean {
-        val now = freshness.tickNow()
-        val last = schemaCacheMissesCountedAt[mutationId]
-        if (last != null && now - last < SCHEMA_CACHE_MISS_SPACING.inWholeNanoseconds) return false
-        schemaCacheMissesCountedAt[mutationId] = now
-        val misses = mutationQueue.recordSchemaCacheMiss(mutationId)
+        val misses = countedAgain(mutationId) ?: return false
         engineLogger.warning {
             "PostgREST's schema cache does not know a table or column yet; " +
                 "miss $misses of $SCHEMA_CACHE_MISS_BOUND before the write is rejected"
         }
         return misses >= SCHEMA_CACHE_MISS_BOUND
+    }
+
+    /**
+     * Counts a failure of mutation [mutationId] that is its own fault, as
+     * [schemaCacheMissReachesBound] counts a miss and with the misses, and says whether they
+     * reached [OWN_FAULT_BOUND]. Caller holds [sendLock].
+     */
+    suspend fun ownFaultReachesBound(mutationId: Long): Boolean {
+        val failures = countedAgain(mutationId) ?: return false
+        engineLogger.warning {
+            "The database failed a queued write by the write's own fault; " +
+                "failure $failures of $OWN_FAULT_BOUND before it is set aside"
+        }
+        return failures >= OWN_FAULT_BOUND
+    }
+
+    /**
+     * Counts one more failure of mutation [mutationId], and gives the count; `null` when this
+     * process counted one less than [SCHEMA_CACHE_MISS_SPACING] ago. Caller holds [sendLock].
+     */
+    private suspend fun countedAgain(mutationId: Long): Int? {
+        val now = freshness.tickNow()
+        val last = schemaCacheMissesCountedAt[mutationId]
+        if (last != null && now - last < SCHEMA_CACHE_MISS_SPACING.inWholeNanoseconds) return null
+        schemaCacheMissesCountedAt[mutationId] = now
+        return mutationQueue.recordSchemaCacheMiss(mutationId)
     }
 
     /** Forgets the schema-cache misses counted for mutation [mutationId], which left the queue. */
@@ -143,6 +165,12 @@ internal class SendState(
  * minutes of misses, where a migration's cache reload takes seconds.
  */
 private const val SCHEMA_CACHE_MISS_BOUND = 10
+
+/**
+ * Failures by a write's own fault after which it is set aside. Fewer than the misses: the database
+ * ran the statement and said what is wrong, and the write can be sent again from the list.
+ */
+internal const val OWN_FAULT_BOUND = 5
 
 /** How long after a counted schema-cache miss the next one counts, in one process. */
 private val SCHEMA_CACHE_MISS_SPACING = 30.seconds

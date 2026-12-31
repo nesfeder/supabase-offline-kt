@@ -77,6 +77,8 @@ internal class MutationQueueReplayer(
     private val conflictPolicyDispatcher: CoroutineDispatcher? = null,
     /** Sends the queued Storage uploads; `null` refuses each one it meets to the rejected list. */
     private val uploadSends: QueuedUploadSends? = null,
+    /** Whether a write that keeps failing by its own fault is set aside. */
+    private val setsAsideFailingWrites: Boolean = false,
 ) {
 
     /** What the replay passes and the sends at the head share; see [SendState]. */
@@ -126,6 +128,7 @@ internal class MutationQueueReplayer(
                     engineLogger = engineLogger,
                 ),
             attempts = attempts,
+            setsAsideFailingWrites = setsAsideFailingWrites,
             guardedReplay =
                 GuardedReplay(
                     freshness = freshness,

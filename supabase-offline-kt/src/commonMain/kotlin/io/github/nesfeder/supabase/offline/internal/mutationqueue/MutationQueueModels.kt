@@ -42,6 +42,7 @@ internal data class ServerError(
  * @property rejectedAt When the write was refused.
  * @property bodyOmittedChars The size of the body when it was too large to keep on the rejected
  *   list and was dropped from it, or `null` when it was kept. Such a write cannot be retried.
+ * @property setAsideWith [StoredRejection.setAsideWith].
  */
 internal data class RejectedMutation(
     val id: Long,
@@ -54,6 +55,7 @@ internal data class RejectedMutation(
     val message: String,
     val rejectedAt: Instant,
     val bodyOmittedChars: Int? = null,
+    val setAsideWith: Long? = null,
 )
 
 /**

@@ -438,6 +438,7 @@ internal class OfflineClient(
             isSessionSettledNow = sessionIdentity::isReplaySessionSettledNow,
             identityOfToken = sessionIdentity.tokenIdentity?.let { source -> source::identityOf },
             uploadSends = queuedUploads,
+            setsAsideFailingWrites = config.setAsideFailingWrites,
         )
 
     /**
@@ -987,6 +988,7 @@ internal class OfflineClient(
             message = message,
             rejectedAt = rejectedAt,
             isRetryable = bodyOmittedChars == null,
+            setAsideWith = setAsideWith,
         )
 
     /** This engine report as the app sees it. */

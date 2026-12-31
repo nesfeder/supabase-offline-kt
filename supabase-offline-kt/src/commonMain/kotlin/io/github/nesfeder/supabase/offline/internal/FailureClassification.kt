@@ -98,6 +98,39 @@ internal fun Throwable.mayPassWhenSentAgain(): Boolean {
 private const val HTTP_UNAUTHORIZED = 401
 
 /**
+ * The SQLSTATE classes that name the server's state rather than the statement: the connection, an
+ * invalid transaction (a database gone read-only among them), a rollback another transaction
+ * caused, resources, an object not ready, the operator (a statement timeout among them) and the
+ * system.
+ */
+private val SERVER_STATE_SQLSTATE_CLASSES: Set<String> =
+    setOf("08", "25", "40", "53", "55", "57", "58")
+
+/** SQLSTATEs for damaged data and indexes, which no write is at fault for. */
+private val DAMAGED_DATA_SQLSTATES: Set<String> = setOf("XX001", "XX002")
+
+/** The length of a SQLSTATE; PostgREST's own codes (`PGRST…`) are longer. */
+private const val SQLSTATE_LENGTH = 5
+
+/**
+ * Whether the database itself failed this write for what it is, in an answer that otherwise keeps
+ * it queued: a `5xx`, or a `401` for a role that may not write, whose PostgREST error carries a
+ * SQLSTATE that does not name the server's state. A gateway's page carries none, and a status in
+ * [MAY_PASS_LATER_STATUSES] is never the write's fault.
+ */
+internal fun Throwable.isWritesOwnFault(): Boolean {
+    val status = httpStatusOrNull() ?: return false
+    if (status in MAY_PASS_LATER_STATUSES) return false
+    if (status !in HTTP_SERVER_ERRORS && status != HTTP_UNAUTHORIZED) return false
+    val code = postgrestCodeOrNull() ?: return false
+    if (code.length != SQLSTATE_LENGTH) return false
+    return code.take(2) !in SERVER_STATE_SQLSTATE_CLASSES && code !in DAMAGED_DATA_SQLSTATES
+}
+
+/** The statuses of a failure on the server's side: the `5xx`. */
+private val HTTP_SERVER_ERRORS: IntRange = 500..599
+
+/**
  * Returns `true` if this throwable's status marks a **permanent** mutation failure – i.e. one that
  * will not succeed when retried. The replayer asks only after ruling out PostgREST's schema-cache
  * misses (`PGRST204`, `PGRST205`): 4xx answers that pass once the cache reloads.

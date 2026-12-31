@@ -775,24 +775,7 @@ internal class MutationQueue(
         message: String,
         serverError: StoredServerError?,
     ): StoredRejection = mutationQueueMutex.withLock {
-        val entry =
-            StoredRejection(
-                id = mutation.id,
-                table = mutation.table,
-                operation = mutation.operation,
-                bodyJson = mutation.bodyJson,
-                filterJson = mutation.filterJson,
-                createdAtMs = mutation.createdAtMs,
-                defaultToNull = mutation.defaultToNull,
-                onConflict = mutation.onConflict,
-                ignoreDuplicates = mutation.ignoreDuplicates,
-                owner = mutation.owner,
-                baseVersion = mutation.baseVersion,
-                baseJson = mutation.baseJson,
-                rejectedAtMs = nowMillis(),
-                message = message,
-                serverError = serverError,
-            )
+        val entry = rejectionOf(mutation, message, serverError)
         val (rejectedRow, list) = rejectedList.rejectedRowWith(add = entry)
         // Loaded first, so the change below reaches it.
         unconfirmedSends()
@@ -806,9 +789,75 @@ internal class MutationQueue(
         list.entries.firstOrNull { stored -> stored.id == mutation.id } ?: entry
     }
 
+    /** [mutation] as the rejected list keeps it, refused now. */
+    private fun rejectionOf(
+        mutation: MutationRow,
+        message: String,
+        serverError: StoredServerError?,
+        setAsideWith: Long? = null,
+    ): StoredRejection =
+        StoredRejection(
+            id = mutation.id,
+            table = mutation.table,
+            operation = mutation.operation,
+            bodyJson = mutation.bodyJson,
+            filterJson = mutation.filterJson,
+            createdAtMs = mutation.createdAtMs,
+            defaultToNull = mutation.defaultToNull,
+            onConflict = mutation.onConflict,
+            ignoreDuplicates = mutation.ignoreDuplicates,
+            owner = mutation.owner,
+            baseVersion = mutation.baseVersion,
+            baseJson = mutation.baseJson,
+            rejectedAtMs = nowMillis(),
+            message = message,
+            serverError = serverError,
+            setAsideWith = setAsideWith,
+        )
+
+    /**
+     * Moves [mutation], which keeps failing by its own fault, out of the queue and onto the
+     * rejected list with the later writes of its owner that wait for it ([writesThatWaitFor]), in
+     * one transaction. The caller holds the send lock, so none of them is on the wire.
+     *
+     * @return The persisted entries in their order, [mutation]'s first; `null`, with nothing
+     *   changed, when the list cannot keep every one of them whole.
+     */
+    suspend fun setAsideMutation(
+        mutation: MutationRow,
+        message: String,
+        serverError: StoredServerError?,
+        primaryKeys: PrimaryKeys,
+    ): List<StoredRejection>? = mutationQueueMutex.withLock {
+        val later =
+            mutationDao.pendingAll().filter { row ->
+                row.id > mutation.id && row.owner == mutation.owner
+            }
+        val group = listOf(mutation) + writesThatWaitFor(mutation, later, primaryKeys)
+        val entries = group.map { row ->
+            if (row === mutation) rejectionOf(row, message, serverError, setAsideWith = mutation.id)
+            else rejectionOf(row, WAITS_FOR_SET_ASIDE_REASON, null, setAsideWith = mutation.id)
+        }
+        val (rejectedRow, list) = rejectedList.setAsideRowWith(entries) ?: return@withLock null
+        // Loaded first, so the change below reaches it.
+        unconfirmedSends()
+        val ids = group.mapTo(HashSet()) { row -> row.id }
+        mutationDao.runInTransaction {
+            queryCacheDao.upsert(rejectedRow)
+            ids.forEach { id -> mutationDao.deleteById(id) }
+        }
+        rejectedList.rejectedWritten(list)
+        unconfirmedSendIds.update { current -> current?.minus(ids) }
+        noteMutationsChanged(group.mapTo(HashSet()) { row -> row.table })
+        list.entries.filter { stored -> stored.id in ids }
+    }
+
     /**
      * Puts the rejected mutation [id] back at the tail of the queue, under a new id and owned by
-     * [identity], in one transaction with the list entry's removal.
+     * [identity], in one transaction with the list entry's removal. A write that was set aside goes
+     * back with every write still listed that was set aside with it, in their order; the one that
+     * kept failing is set aside again at its next such failure, so a retry never holds the queue
+     * for long.
      *
      * @param id The rejected mutation's id.
      * @param identity The stored value of the identity asking, or `null` to skip ownership checks.
@@ -822,18 +871,31 @@ internal class MutationQueue(
                     ?: return@withLock null
             // An ownerless entry is only for an identity that may adopt ownerless mutations
             if (identity != null && !belongsTo(entry.owner, identity)) return@withLock null
-            val row =
-                entry.toRequeuedRow(createdAtMs = nowMillis(), owner = identity)
-                    ?: return@withLock null
-            val (rejectedRow, list) = rejectedList.rejectedRowWith(removeId = id)
-            val newId = mutationDao.inTransaction {
-                val inserted = mutationDao.insert(row)
+            val group =
+                if (entry.setAsideWith == null) listOf(entry)
+                else
+                    rejectedList.rejections().filter { rejection ->
+                        rejection.setAsideWith == entry.setAsideWith &&
+                            rejection.owner == entry.owner
+                    }
+            val rows = group.map { member ->
+                val row =
+                    member.toRequeuedRow(createdAtMs = nowMillis(), owner = identity)
+                        ?: return@withLock null
+                if (member.id == member.setAsideWith)
+                    row.copy(schemaCacheMisses = OWN_FAULT_BOUND - 1)
+                else row
+            }
+            val (rejectedRow, list) =
+                rejectedList.rejectedRowWith(removeIds = group.mapTo(HashSet()) { it.id })
+            val newIds = mutationDao.inTransaction {
+                val inserted = rows.map { row -> mutationDao.insert(row) }
                 queryCacheDao.upsert(rejectedRow)
                 inserted
             }
             rejectedList.rejectedWritten(list)
-            noteMutationsChanged(row.table)
-            newId
+            noteMutationsChanged(rows.mapTo(HashSet()) { row -> row.table })
+            newIds[group.indexOfFirst { member -> member.id == id }]
         }
 
     /**

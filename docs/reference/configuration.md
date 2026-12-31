@@ -28,6 +28,7 @@ From the samples: [SampleSupabaseClient.kt](https://github.com/nesfeder/supabase
 | [`dataDirectory`](#datadirectory) | `String?` | `null`: the platform's place | Where the database and the file cache live |
 | [`networkAvailability`](#networkavailability) | `Flow<Boolean>?` | `null`: the platform's monitor | The connectivity signal |
 | [`autoSync`](#autosync) | `Boolean` | `true` | Whether queued writes are sent without the app asking |
+| [`setAsideFailingWrites`](#setasidefailingwrites) | `Boolean` | `false` | Whether a queued write that keeps failing by its own fault is set aside, so the writes behind it go |
 | [`identityFromAccessToken`](#identityfromaccesstoken) | `Boolean` | `false` | Whether a client without Auth tells its users apart by its own access token |
 | [`primaryKeys`](#primarykeys), `primaryKey(table, vararg columns)` | `MutableMap<String, List<String>>` | `id` for every table | Each table's key columns |
 | [`versionColumns`](#versioncolumns), `versionColumn(table, column)` | `MutableMap<String, String>` | none: every write replays unchecked | Each table's version column, which guards the replay of a queued update or delete |
@@ -131,6 +132,17 @@ settles into a user with writes queued, when the network comes back, and, for a 
 Auth, once when it opens with writes an earlier run left queued. `false` stops those three, and you
 call `syncPendingMutations()` yourself; a write queued behind another is still sent as before
 ([When the library sends by itself](../behaviors/sync.md#when-the-library-sends-by-itself)).
+
+### `setAsideFailingWrites`
+
+Whether a queued write the database keeps failing for what it is leaves the queue for the rejected
+list, with the later writes that need it, so the user's other writes go. `false`, the default,
+leaves it at the head until it passes or you discard it. The fifth such failure sets it aside, each
+counted 30 seconds or more after the last. It counts a PostgREST error with a SQLSTATE, on a `5xx`
+or on a `401` for a role that may not write, and never one that names the server's own state: a lost
+connection, a lock, a statement timeout, a full disk, a gateway's page
+([Writes set aside](../behaviors/failures.md#writes-set-aside)). Turn it on only in an app that
+shows the rejected list and offers a retry, since that is where the writes go.
 
 ### `identityFromAccessToken`
 

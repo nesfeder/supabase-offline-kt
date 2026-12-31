@@ -78,7 +78,15 @@ reports ([Security and privacy](../help/security.md)).
 Which replay failures stop the pass and which move a write to the rejected list is on
 [What happens to each write](sync.md#what-happens-to-each-write). A write the server keeps failing
 with a `5xx` holds every later write of its user behind it: when it will never go through,
-`discardPendingMutation(id)` removes it, unsent, and the writes behind it go.
+`discardPendingMutation(id)` removes it, unsent, and the writes behind it go. With
+[`setAsideFailingWrites`](../reference/configuration.md#setasidefailingwrites) on, the library sets
+such a write aside by itself when the failure is the write's own.
+
+A success counts only when the server gave it. PostgREST answers in the media type a request
+accepts, so a `200` holding a web page, text nobody asked for, or JSON that is not rows is another's:
+a captive portal, a content filter, a proxy's fallback page. The write is taken as unanswered and
+stays queued. An empty body, a `204` and every type the request itself asks for (`single()`,
+`csv()`, an `Accept` header of your own) count as they are.
 
 ## The rejected list
 
@@ -123,7 +131,32 @@ longer than 16 K characters is not kept, so that entry cannot be retried (`isRet
 write's base row (the columns it sets, as the device saw them) longer than 16 K characters is not
 kept either, logged at `WARNING`: the retry is guarded by its version alone, so any move of the
 row is a conflict for your resolver, with a base that holds only the version. When the list is full
-the oldest entries go, and their writes are lost: nothing reports the loss yet.
+the oldest entries go, and their writes are lost: nothing reports the loss yet. Entries that were set
+aside never go to make room.
+
+### Writes set aside
+
+With `setAsideFailingWrites` on, an entry whose `setAsideWith` is not `null` was not refused for
+good: the database kept failing it with an error of the write's own, such as a trigger that raises
+an internal error, and it left the queue so the rest could go. `setAsideWith` is the id of the write
+that failed. The user's later writes that need it are set aside with it, in order, each with
+`serverError` `null`:
+
+- writes to the same rows, and, when a filter does not say which rows, to the same table;
+- writes that name a row it creates, as a child row names its parent: a text key anywhere in the
+  write, a number only in a column whose name ends with the key's (`list_id` for `id`);
+- and the writes that need one of those.
+
+`retryRejectedMutation` on any of them queues them all again, in the order they were made. The one
+that failed gets one try: if it fails the same way, they are set aside again at once, so a retry
+never holds the queue for long. Dismissing one removes that one alone.
+
+Set-aside entries take at most half of the list (50 entries, 256 K characters), and none is stored
+without its body. When a write and those that need it do not fit, all of them stay queued, and the
+write holds the queue as it does with the option off. Three things to know: a write to the same row
+made after it was set aside does not wait, so a retry puts the older values over it unless the table
+has a version column; queued uploads are never set aside, nor do they wait for a row that was; and a
+write the library cannot see to be related, such as one a trigger ties to the row, is sent.
 
 ## Conflicts
 

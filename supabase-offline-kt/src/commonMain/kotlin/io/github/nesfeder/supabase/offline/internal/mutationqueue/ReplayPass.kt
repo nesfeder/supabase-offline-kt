@@ -55,6 +55,8 @@ internal class ReplayPass(
     private val attempts: ReplayAttempts,
     /** Replays the guarded writes. */
     private val guardedReplay: GuardedReplay,
+    /** Whether a write that keeps failing by its own fault is set aside. */
+    private val setsAsideFailingWrites: Boolean,
     private val engineLogger: EngineLogger,
 ) {
 
@@ -440,9 +442,62 @@ internal class ReplayPass(
                     SyncStop.TransientFailure(outcome.cause)
                 }
 
+            is ReplayOutcome.OwnFault ->
+                if (
+                    setsAsideFailingWrites &&
+                        sendState.ownFaultReachesBound(mutation.id) &&
+                        setAside(mutation, outcome.cause, rejected)
+                )
+                    null
+                else SyncStop.TransientFailure(outcome.cause)
+
             is ReplayOutcome.Held -> SyncStop.HeldBehindEarlierMutations(mutation.id, outcome.cause)
             is ReplayOutcome.Stopped -> SyncStop.TransientFailure(outcome.cause)
             ReplayOutcome.SessionChanged -> SyncStop.SessionChanged
+        }
+
+    /**
+     * Moves [mutation], which [cause] keeps failing, to the rejected list with the writes that wait
+     * for it, adding them to [rejected]. Caller holds [sendLock], so none of them is on the wire.
+     *
+     * @return whether they moved; `false` leaves every one of them queued.
+     */
+    private suspend fun setAside(
+        mutation: MutationRow,
+        cause: Exception,
+        rejected: MutableList<StoredRejection>,
+    ): Boolean =
+        try {
+            val serverError = serverErrorOf(cause)
+            val entries =
+                mutationQueue.setAsideMutation(
+                    mutation,
+                    message = serverError?.message ?: OWN_FAULT_REASON,
+                    serverError = serverError,
+                    primaryKeys = primaryKeys,
+                )
+            if (entries == null) {
+                engineLogger.warning {
+                    "The rejected list has no room for a failing ${mutation.operation} on " +
+                        "${mutation.table} and the writes that wait for it; keeping them queued"
+                }
+            } else {
+                entries.forEach { entry -> sendState.forgetSchemaCacheMisses(entry.id) }
+                rejected += entries
+                engineLogger.warning {
+                    "Set aside a failing ${mutation.operation} on ${mutation.table} with " +
+                        "${entries.size - 1} later writes that wait for it"
+                }
+            }
+            entries != null
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (unrecorded: Exception) {
+            engineLogger.error {
+                "Could not set aside a failing ${mutation.operation} on ${mutation.table}; " +
+                    "keeping it queued (${unrecorded::class.simpleName})"
+            }
+            false
         }
 
     /**
@@ -519,6 +574,9 @@ internal class ReplayPass(
     }
 
     private companion object {
+        /** Why a write is set aside, when the server's answer carries no message. */
+        const val OWN_FAULT_REASON = "The server keeps failing this write"
+
         /** Why a write is rejected at the bound, when the server's answer carries no message. */
         const val SCHEMA_CACHE_MISS_REASON =
             "The server's schema does not have the table or a column this write needs"
@@ -557,6 +615,9 @@ internal sealed interface ReplayOutcome {
 
     /** PostgREST's schema cache did not know the table or a column; the write did not run. */
     data class SchemaCacheMiss(val cause: Exception) : ReplayOutcome
+
+    /** The database failed it for what it is, and will most likely fail it again. */
+    data class OwnFault(val cause: Exception) : ReplayOutcome
 
     data class Stopped(val cause: Throwable) : ReplayOutcome
 }
