@@ -1337,14 +1337,8 @@ internal class CachingBucketApi(
      * Whether this failure, or a cause, says the object is gone: a [RestException] or a response
      * with a 404. supabase-kt's Storage throws a `StorageRestException` whose status is the one
      * Storage's error body names, which is 404 for a missing object even when the HTTP status line
-     * says 400.
+     * says 400. A web page with a 404 is not Storage's answer, and says nothing of the object.
      */
-    private fun Throwable.indicatesServerObjectMissing(): Boolean {
-        var current: Throwable? = this
-        while (current != null) {
-            if (current is RestException && current.statusCode == HTTP_NOT_FOUND) return true
-            current = current.cause
-        }
-        return httpStatusOrNull() == HTTP_NOT_FOUND
-    }
+    private fun Throwable.indicatesServerObjectMissing(): Boolean =
+        httpStatusOrNull() == HTTP_NOT_FOUND
 }
