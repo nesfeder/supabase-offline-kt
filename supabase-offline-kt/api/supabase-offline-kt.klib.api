@@ -117,6 +117,9 @@ abstract interface io.github.nesfeder.supabase.offline/Offline : io.github.jan.s
         final var responseTrust // io.github.nesfeder.supabase.offline/Offline.Config.responseTrust|{}responseTrust[0]
             final fun <get-responseTrust>(): io.github.nesfeder.supabase.offline/ResponseTrust // io.github.nesfeder.supabase.offline/Offline.Config.responseTrust.<get-responseTrust>|<get-responseTrust>(){}[0]
             final fun <set-responseTrust>(io.github.nesfeder.supabase.offline/ResponseTrust) // io.github.nesfeder.supabase.offline/Offline.Config.responseTrust.<set-responseTrust>|<set-responseTrust>(io.github.nesfeder.supabase.offline.ResponseTrust){}[0]
+        final var setAsideFailingWrites // io.github.nesfeder.supabase.offline/Offline.Config.setAsideFailingWrites|{}setAsideFailingWrites[0]
+            final fun <get-setAsideFailingWrites>(): kotlin/Boolean // io.github.nesfeder.supabase.offline/Offline.Config.setAsideFailingWrites.<get-setAsideFailingWrites>|<get-setAsideFailingWrites>(){}[0]
+            final fun <set-setAsideFailingWrites>(kotlin/Boolean) // io.github.nesfeder.supabase.offline/Offline.Config.setAsideFailingWrites.<set-setAsideFailingWrites>|<set-setAsideFailingWrites>(kotlin.Boolean){}[0]
 
         final fun primaryKey(kotlin/String, kotlin/Array<out kotlin/String>...) // io.github.nesfeder.supabase.offline/Offline.Config.primaryKey|primaryKey(kotlin.String;kotlin.Array<out|kotlin.String>...){}[0]
         final fun realtime(kotlin/Function1<io.github.nesfeder.supabase.offline/RealtimeTables, kotlin/Unit>) // io.github.nesfeder.supabase.offline/Offline.Config.realtime|realtime(kotlin.Function1<io.github.nesfeder.supabase.offline.RealtimeTables,kotlin.Unit>){}[0]
@@ -235,6 +238,12 @@ sealed interface io.github.nesfeder.supabase.offline/MutationStrategy { // io.gi
         final fun equals(kotlin/Any?): kotlin/Boolean // io.github.nesfeder.supabase.offline/MutationStrategy.OnlineOnly.equals|equals(kotlin.Any?){}[0]
         final fun hashCode(): kotlin/Int // io.github.nesfeder.supabase.offline/MutationStrategy.OnlineOnly.hashCode|hashCode(){}[0]
         final fun toString(): kotlin/String // io.github.nesfeder.supabase.offline/MutationStrategy.OnlineOnly.toString|toString(){}[0]
+    }
+
+    final object QueueFirst : io.github.nesfeder.supabase.offline/MutationStrategy { // io.github.nesfeder.supabase.offline/MutationStrategy.QueueFirst|null[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // io.github.nesfeder.supabase.offline/MutationStrategy.QueueFirst.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // io.github.nesfeder.supabase.offline/MutationStrategy.QueueFirst.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // io.github.nesfeder.supabase.offline/MutationStrategy.QueueFirst.toString|toString(){}[0]
     }
 
     final object QueueIfOffline : io.github.nesfeder.supabase.offline/MutationStrategy { // io.github.nesfeder.supabase.offline/MutationStrategy.QueueIfOffline|null[0]
@@ -738,11 +747,14 @@ final class io.github.nesfeder.supabase.offline/RejectedMutation { // io.github.
         final fun <get-rowKeys>(): kotlin.collections/List<kotlinx.serialization.json/JsonObject> // io.github.nesfeder.supabase.offline/RejectedMutation.rowKeys.<get-rowKeys>|<get-rowKeys>(){}[0]
     final val serverError // io.github.nesfeder.supabase.offline/RejectedMutation.serverError|{}serverError[0]
         final fun <get-serverError>(): io.github.nesfeder.supabase.offline/ServerError? // io.github.nesfeder.supabase.offline/RejectedMutation.serverError.<get-serverError>|<get-serverError>(){}[0]
+    final val setAsideWith // io.github.nesfeder.supabase.offline/RejectedMutation.setAsideWith|{}setAsideWith[0]
+        final fun <get-setAsideWith>(): kotlin/Long? // io.github.nesfeder.supabase.offline/RejectedMutation.setAsideWith.<get-setAsideWith>|<get-setAsideWith>(){}[0]
     final val table // io.github.nesfeder.supabase.offline/RejectedMutation.table|{}table[0]
         final fun <get-table>(): kotlin/String // io.github.nesfeder.supabase.offline/RejectedMutation.table.<get-table>|<get-table>(){}[0]
 
     final fun component1(): kotlin/Long // io.github.nesfeder.supabase.offline/RejectedMutation.component1|component1(){}[0]
     final fun component10(): kotlin/Boolean // io.github.nesfeder.supabase.offline/RejectedMutation.component10|component10(){}[0]
+    final fun component11(): kotlin/Long? // io.github.nesfeder.supabase.offline/RejectedMutation.component11|component11(){}[0]
     final fun component2(): kotlin/String // io.github.nesfeder.supabase.offline/RejectedMutation.component2|component2(){}[0]
     final fun component3(): io.github.nesfeder.supabase.offline/MutationOperation // io.github.nesfeder.supabase.offline/RejectedMutation.component3|component3(){}[0]
     final fun component4(): kotlin.time/Instant // io.github.nesfeder.supabase.offline/RejectedMutation.component4|component4(){}[0]
@@ -894,6 +906,11 @@ final class io.github.nesfeder.supabase.offline/SyncStatus { // io.github.nesfed
     final fun equals(kotlin/Any?): kotlin/Boolean // io.github.nesfeder.supabase.offline/SyncStatus.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // io.github.nesfeder.supabase.offline/SyncStatus.hashCode|hashCode(){}[0]
     final fun toString(): kotlin/String // io.github.nesfeder.supabase.offline/SyncStatus.toString|toString(){}[0]
+}
+
+final class io.github.nesfeder.supabase.offline/UnrecognizedResponseException : io.github.nesfeder.supabase.offline/OfflineException { // io.github.nesfeder.supabase.offline/UnrecognizedResponseException|null[0]
+    final val contentType // io.github.nesfeder.supabase.offline/UnrecognizedResponseException.contentType|{}contentType[0]
+        final fun <get-contentType>(): kotlin/String? // io.github.nesfeder.supabase.offline/UnrecognizedResponseException.contentType.<get-contentType>|<get-contentType>(){}[0]
 }
 
 final val io.github.nesfeder.supabase.offline/fetchedAt // io.github.nesfeder.supabase.offline/fetchedAt|@io.github.jan.supabase.postgrest.result.PostgrestResult{}fetchedAt[0]

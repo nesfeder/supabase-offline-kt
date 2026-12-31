@@ -33,6 +33,7 @@ Kotlin names are the library's (`io.github.nesfeder.supabase.offline`) unless ma
 | `CacheSize.unlimited` | `Offline.CACHE_SIZE_UNLIMITED` | A case for the `-1` sentinel |
 | `Config.networkAvailability` | `Offline.Config.networkAvailability` | Same name; a closure that makes an `AsyncStream<Bool>`, called once when each client opens, for a `Flow<Boolean>?`: a Swift stream has one consumer and is finished with its client, where a cold `Flow` is collected afresh by each client. A Swift stream that ends counts as reachable and the status reads `.online`, where a Kotlin flow that ends stops being watched and the status reads `UNKNOWN` (which also counts as reachable): the framework cannot yet be told a signal has ended. `nil` is the system's path monitor in both |
 | `Config.autoSync` | `Offline.Config.autoSync` | Same |
+| — | `Offline.Config.setAsideFailingWrites`, `RejectedMutation.setAsideWith` | Not in Swift yet; off, as in Kotlin by default |
 | `Config.primaryKeys` | `Offline.Config.primaryKeys`, `primaryKey(table, vararg columns)` | Same; a dictionary literal for the DSL helper |
 | `Config.realtimeTables` | `Offline.Config.realtimeTables`, `realtime { table(table, schema, filter) }` | Same name; an array of `RealtimeTable` for the DSL block. Swift names no Realtime plugin: the core installs supabase-kt's when the array is not empty |
 | `RealtimeTable(_:schema:filter:)` (`table`, `schema`, `filter`) | `RealtimeTable` (`table`, `schema`, `filter`), built by `table(...)` | Same fields; a public initializer for the block's call, the table name unlabeled as `from(_:)`'s is |
@@ -54,6 +55,7 @@ Kotlin names are the library's (`io.github.nesfeder.supabase.offline`) unless ma
 | `Code.connectivity` | `isNetworkOrConnectivityFailure()`, supabase-kt `HttpRequestException` | Same word |
 | `Code.cacheMiss` | `CacheMissException` | Same |
 | `Code.networkDisabled` | `NetworkDisabledException` | Same |
+| `Code.connectivity` | `UnrecognizedResponseException` | An answer that is not the server's is a connectivity failure in Swift, with no code of its own yet |
 | `Code.mutationNotQueueable` | `MutationNotQueueableException` | Same |
 | `Code.syncFailed` | `SyncFailedException` | Same |
 | `Code.clientClosed` | `OfflineClientClosedException` | Same; the code of an `OfflineError` drops the type's `Offline` |
@@ -235,7 +237,7 @@ chain written for either upstream compiles against its own platform unchanged. T
 | `Count` | supabase-kt's `Count` | Lower-camel cases |
 | `ReadStrategy` (`networkOnly`, `networkFirst(maxAge:)`, `cacheFirst(maxAge:)`, `cacheOnly(maxAge:)`, and `networkFirst`, `cacheFirst`, `cacheOnly` without an age) | `ReadStrategy` (`NetworkOnly`, `NetworkFirst(maxAge)`, `CacheFirst(maxAge)`, `CacheOnly(maxAge)`) | `Duration` for `maxAge`; Swift needs the age-less static members where Kotlin has default arguments in a constructor |
 | `SequenceReadStrategy` (`cacheFirstThenNetwork`, `networkFirstThenCache`, `cacheOnly`) | `FlowReadStrategy` (the same cases) | Swift has no `Flow`: as `selectAsFlow` is `selectAsSequence`, `FlowReadStrategy` is `SequenceReadStrategy`, keeping the `ReadStrategy` stem |
-| `MutationStrategy` (`queueIfOffline`, `onlineOnly`) | `MutationStrategy` (`QueueIfOffline`, `OnlineOnly`) | Same |
+| `MutationStrategy` (`queueIfOffline`, `onlineOnly`) | `MutationStrategy` (`QueueIfOffline`, `OnlineOnly`) | Same. Kotlin's `QueueFirst` is not in Swift yet |
 | `OfflineResponse` (`value`, `data`, `count`, `isFromCache`, `fetchedAt`, `hasPendingMutations`, `pendingRowKeys`) | supabase-kt's `PostgrestResult` (`data`, `countOrNull()`) with the extension properties `isFromCache`, `fetchedAt`, `hasPendingMutations`, `pendingRowKeys` | Swift cannot return an upstream type, so the provenance is stored on the response; `value` is the decoded body, as supabase-swift's `execute().value`. `pendingRowKeys` is a `Set` of `[String: OfflineJSON]` for a `Set<JsonObject>` |
 | `QuerySnapshot` (`result`, `isFromCache`, `fetchedAt`, `hasPendingMutations`, `refresh`, `pendingRowKeys`) | `QuerySnapshot` (the same fields) | `result` is the rows decoded as the type asked for, where Kotlin holds the undecoded `PostgrestResult`; `pendingRowKeys` is a `Set` of `[String: OfflineJSON]` for a `Set<JsonObject>` |
 | `RefreshState` (`idle`, `refreshing`, `paused`, `stalled(cause:)`) | `RefreshState` (`Idle`, `Refreshing`, `Paused`, `Stalled(cause)`) | `cause` is an `OfflineError` |

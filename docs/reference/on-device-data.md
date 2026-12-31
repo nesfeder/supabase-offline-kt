@@ -146,7 +146,7 @@ filters on.
 | Sign-out without Auth, or with your own token provider, and `identityFromAccessToken` off | Nothing: there is one identity for the life of the install | Everything |
 | The token names another user, or none, with `identityFromAccessToken` on (without Auth) | At the client's next call: the cached lists, the downloaded files, the pins and the record of when the earlier identity's queue was last emptied | The mutation queue, the rejected list and the conflicted list: each user's writes wait for that user |
 | `close()` | Nothing | Everything, for the next client |
-| Eviction | Cached lists fetched longest ago, past `cacheSizeBytes`; files used least recently, past `fileCacheSizeBytes`, except a pinned object's | The queue, which is never evicted; the rejected list keeps its newest 100 entries (see [Failures and the rejected list](../behaviors/failures.md#the-rejected-list)) |
+| Eviction | Cached lists fetched longest ago, past `cacheSizeBytes`; files used least recently, past `fileCacheSizeBytes`, except a pinned object's | The queue, which is never evicted; the rejected list keeps its newest 100 entries, and every one set aside (see [Failures and the rejected list](../behaviors/failures.md#the-rejected-list)) |
 | Uninstalling the app | Everything: it is all in the app's private storage | |
 
 ## Schema versions

@@ -15,13 +15,46 @@ All notable changes to this project are recorded in this file. The format follow
 
 ### Added
 
+- `MutationStrategy.QueueFirst`: a write returns `Queued` as soon as the device holds it, and the
+  library sends it by itself. `QueueIfOffline`, still the default and unchanged, sends a write at the
+  head of the queue before it returns, so on a connection that says it is up and carries nothing the
+  caller waits for the request to time out. A `QueueFirst` write's refusal is on the rejected list,
+  never thrown. `upload(path, data, mutationStrategy)` takes it too. The Swift package does not have
+  it yet.
+- `Offline.Config.setAsideFailingWrites`, `false` by default: a queued write the database keeps
+  failing for what it is (a `5xx` with a SQLSTATE that does not name the server's own state, or a
+  `401` with one) is set aside on the rejected list at the fifth failure, each counted at least 30
+  seconds after the last, with the user's later writes to its rows and those that name a row it
+  creates, so the rest of the queue goes. A retry of any of them queues them all again in order.
+  Nothing set aside is dropped to make room on the list; what the list cannot keep whole stays
+  queued. `RejectedMutation.setAsideWith` tells such an entry from a refused one. The Swift package
+  does not have either yet.
+- `UnrecognizedResponseException`, thrown by an `OnlineOnly` write, an `rpc` or a Storage write whose
+  success is not the server's (see Fixed). `isNetworkOrConnectivityFailure()` is `true` for it.
+
 ### Changed
+
+- An entry of the rejected list set aside with `setAsideFailingWrites` is stored with one more
+  optional field, `setAsideWith`. Entries already on a device read as before, as refused, and an
+  earlier build reads past the field, treating such an entry as refused: it retries one alone, and
+  drops the oldest to make room.
 
 ### Deprecated
 
 ### Removed
 
 ### Fixed
+
+- A write answered `200` by something other than the server no longer counts as saved. A captive
+  portal's sign-in page or a filter's block page left the write out of the queue as if the server had
+  it. Every insert, upsert, update and delete, sent at once or replayed, now needs an answer PostgREST
+  gives (rows as JSON, an empty body, or the type the request asked for); any other success is taken
+  as no answer, so the write stays queued and is sent again, or, where nothing is queued, throws a
+  connectivity failure. An `rpc` is held to the same, with any JSON value allowed; a function that
+  answers with a web page needs `Accept: text/html` on its request. A Storage upload, update,
+  delete, move or copy answered with a web page fails the same way, where a delete, a move or a copy
+  passed for done and an upload made to wait was dropped. The read by key that settles a guarded
+  write no longer takes a page, or a blank body, for the row being gone.
 
 ## [0.4.0] - 2026-11-10
 

@@ -193,6 +193,13 @@ public final class io/github/nesfeder/supabase/offline/MutationStrategy$OnlineOn
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class io/github/nesfeder/supabase/offline/MutationStrategy$QueueFirst : io/github/nesfeder/supabase/offline/MutationStrategy {
+	public static final field INSTANCE Lio/github/nesfeder/supabase/offline/MutationStrategy$QueueFirst;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class io/github/nesfeder/supabase/offline/MutationStrategy$QueueIfOffline : io/github/nesfeder/supabase/offline/MutationStrategy {
 	public static final field INSTANCE Lio/github/nesfeder/supabase/offline/MutationStrategy$QueueIfOffline;
 	public fun equals (Ljava/lang/Object;)Z
@@ -278,6 +285,7 @@ public final class io/github/nesfeder/supabase/offline/Offline$Config {
 	public final fun getPrimaryKeys ()Ljava/util/Map;
 	public final fun getRealtimeTables ()Ljava/util/List;
 	public final fun getResponseTrust ()Lio/github/nesfeder/supabase/offline/ResponseTrust;
+	public final fun getSetAsideFailingWrites ()Z
 	public final fun getVersionColumns ()Ljava/util/Map;
 	public final fun primaryKey (Ljava/lang/String;[Ljava/lang/String;)V
 	public final fun realtime (Lkotlin/jvm/functions/Function1;)V
@@ -290,6 +298,7 @@ public final class io/github/nesfeder/supabase/offline/Offline$Config {
 	public final fun setLogLevel (Lio/github/jan/supabase/logging/LogLevel;)V
 	public final fun setNetworkAvailability (Lkotlinx/coroutines/flow/Flow;)V
 	public final fun setResponseTrust (Lio/github/nesfeder/supabase/offline/ResponseTrust;)V
+	public final fun setSetAsideFailingWrites (Z)V
 	public final fun versionColumn (Ljava/lang/String;Ljava/lang/String;)V
 }
 
@@ -569,6 +578,7 @@ public final class io/github/nesfeder/supabase/offline/RefreshState$Stalled : io
 public final class io/github/nesfeder/supabase/offline/RejectedMutation {
 	public final fun component1 ()J
 	public final fun component10 ()Z
+	public final fun component11 ()Ljava/lang/Long;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Lio/github/nesfeder/supabase/offline/MutationOperation;
 	public final fun component4 ()Lkotlin/time/Instant;
@@ -586,6 +596,7 @@ public final class io/github/nesfeder/supabase/offline/RejectedMutation {
 	public final fun getRejectedAt ()Lkotlin/time/Instant;
 	public final fun getRowKeys ()Ljava/util/List;
 	public final fun getServerError ()Lio/github/nesfeder/supabase/offline/ServerError;
+	public final fun getSetAsideWith ()Ljava/lang/Long;
 	public final fun getTable ()Ljava/lang/String;
 	public fun hashCode ()I
 	public final fun isRetryable ()Z
@@ -774,6 +785,10 @@ public final class io/github/nesfeder/supabase/offline/SyncStopReason$SessionNot
 	public fun equals (Ljava/lang/Object;)Z
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/nesfeder/supabase/offline/UnrecognizedResponseException : io/github/nesfeder/supabase/offline/OfflineException {
+	public final fun getContentType ()Ljava/lang/String;
 }
 
 public abstract interface class io/github/nesfeder/supabase/offline/UploadOutcome {
