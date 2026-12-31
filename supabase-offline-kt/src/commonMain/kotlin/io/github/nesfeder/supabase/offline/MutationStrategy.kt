@@ -47,4 +47,23 @@ public sealed interface MutationStrategy {
      * logged once per client at WARNING.
      */
     public data object QueueIfOffline : MutationStrategy
+
+    /**
+     * Saves the write to the mutation queue and returns [MutationOutcome.Queued] as soon as the
+     * device holds it, never waiting for the server: a connection that opens and carries nothing
+     * costs the caller no time, where [QueueIfOffline] waits out the request's timeout. The library
+     * then sends the write by itself, at once when it can and in its place among the current user's
+     * writes, with [Offline.Config.autoSync] on or off, and cached reads show it at once.
+     *
+     * The caller never learns the server's answer from the call. A refusal, one that
+     * [QueueIfOffline] would throw among them, is kept on the rejected list
+     * ([Offline.rejectedMutations]; for an upload, `OfflineStorage.rejectedUploads`), and a failure
+     * that may pass, any `5xx` included, keeps the write queued: show the app's user both. A
+     * guarded write ([Offline.Config.versionColumn]) is checked against the row's version, as every
+     * write a pass sends is.
+     *
+     * A write the queue cannot hold faithfully is sent at once, as [QueueIfOffline] sends it, and
+     * that call does wait for the server.
+     */
+    public data object QueueFirst : MutationStrategy
 }

@@ -54,6 +54,8 @@ internal class QueuedUploadWriter(
      * Queues and sends the upload of [data] to [path] in [bucketId], whose options read as
      * [options], unless [notQueueableBecause] says why it cannot be queued faithfully.
      *
+     * @param waitsForStorage whether the upload is sent now, when nothing is ahead of it, and its
+     *   answer awaited; otherwise a pass sends it.
      * @param send the upload's request, with the app's own options, as supabase-kt sends it.
      * @param sendDirectly the upload sent at once and never queued, through the offline bucket.
      * @throws MutationNotQueueableException when an upload the queue cannot hold could not be sent
@@ -65,6 +67,7 @@ internal class QueuedUploadWriter(
         data: ByteArray,
         options: QueuedUploadOptions,
         notQueueableBecause: String?,
+        waitsForStorage: Boolean,
         send: suspend () -> FileUploadResponse,
         sendDirectly: suspend () -> FileUploadResponse,
     ): UploadOutcome {
@@ -124,6 +127,11 @@ internal class QueuedUploadWriter(
                     }
                 }
             }
+        // A pass sends it, so the caller waits for the device alone
+        if (!waitsForStorage) {
+            requestSync()
+            return UploadOutcome.Queued(pendingUploadOf(queued))
+        }
         return sendQueued(queued, identity, bucketId, path, data, send)
     }
 

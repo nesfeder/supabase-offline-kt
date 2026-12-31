@@ -209,8 +209,11 @@ connection or no answer, an answer that says the request did not finish (a `408`
 access off, or a session still restoring. A later pass sends it in the order it was made among the
 user's writes, so a row written after it that names the file reaches the server after the file, and
 one written before it, a task the photo belongs to, say, before it. Sent at once and refused, or
-failing with another `5xx`, it throws Storage's error and is not kept. `OnlineOnly` is the plain
-upload, its response wrapped in `Applied`.
+failing with another `5xx`, it throws Storage's error and is not kept. `QueueFirst` returns `Queued`
+once the bytes are on the device and lets a pass send them. `OnlineOnly` is the plain upload, its
+response wrapped in `Applied`. A web page answered with a success, a captive portal's, is no answer
+from Storage: a queued upload stays queued, and any other write (an upload, a delete, a move, a copy)
+throws `UnrecognizedResponseException`, a connectivity failure.
 
 - **Where the bytes wait**: a file of their own under `storage-uploads/` in the data directory
   ([On-device data](../reference/on-device-data.md#the-files)), written through to the disk before

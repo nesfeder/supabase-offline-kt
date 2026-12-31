@@ -1072,7 +1072,8 @@ internal class CachingBucketApi(
                         "its options add an httpOverride, which is not kept on the device"
                     else -> null
                 },
-            send = { delegate.upload(path, data, options) },
+            waitsForStorage = mutationStrategy != MutationStrategy.QueueFirst,
+            send = { refusingPages { delegate.upload(path, data, options) } },
             sendDirectly = sendDirectly,
         )
     }
