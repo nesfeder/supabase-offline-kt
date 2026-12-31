@@ -71,8 +71,11 @@ class TestValuesTest {
         val notQueueable = mutationNotQueueableException(cause = offline, message = "not queued")
         val disabled = networkDisabledException("switched off")
         val closed = offlineClientClosedException()
+        val page = unrecognizedResponseException("text/html")
 
         // Then
+        assertEquals("text/html", page.contentType)
+        assertTrue(page.isNetworkOrConnectivityFailure())
         assertEquals("nothing cached", miss.message)
         assertEquals("not queued", notQueueable.message)
         assertSame(offline, notQueueable.cause)
@@ -346,6 +349,7 @@ class TestValuesTest {
         // the flag, with or without the conflict count
         val uncounted = syncStatus(isQueueCounted = false)
         val uncountedWithConflicts = syncStatus(conflictedMutationCount = 3, isQueueCounted = false)
+        val held = syncStatus(rejectedMutationCount = 100, isHeldByFullList = true)
 
         // Then
         assertEquals(12, pending.id)
@@ -376,6 +380,10 @@ class TestValuesTest {
         assertEquals(0, uncounted.conflictedMutationCount)
         assertFalse(uncountedWithConflicts.isQueueCounted)
         assertEquals(3, uncountedWithConflicts.conflictedMutationCount)
+        assertTrue(held.isHeldByFullList && held.isQueueCounted)
+        assertEquals(100, held.rejectedMutationCount)
+        assertFalse(status.isHeldByFullList || plainStatus.isHeldByFullList)
+        assertFalse(uncounted.isHeldByFullList)
         assertNull(plainPending.baseVersion)
         assertEquals(
             0 to 0,

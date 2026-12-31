@@ -42,6 +42,14 @@ import kotlin.time.Instant
  * @property isQueueCounted whether the three counts have been read from the queue: `false` in the
  *   value a client starts with, where they are `0` for want of a count, and `true` from the first
  *   counted value on, the last value at [Offline.close] included.
+ * @property isHeldByFullList whether a queued write, and every later one of the current user, waits
+ *   because the rejected or the conflicted list is full: the write has to go to that list, neither
+ *   list drops an entry to make room, and nothing is sent until one is dismissed, retried or
+ *   resolved ([Offline.dismissRejectedMutation], [Offline.retryRejectedMutation],
+ *   [Offline.resolveConflictedMutation], [Offline.dismissConflictedMutation]). It is no failure, so
+ *   [lastSyncError] says nothing of it: show it, with the way to those lists. `true` from the pass
+ *   that found no room; a new client finds out with its first pass. `false` as soon as an entry
+ *   leaves either list, or the write leaves the queue.
  */
 @ConsistentCopyVisibility
 public data class SyncStatus
@@ -54,4 +62,5 @@ internal constructor(
     public val lastSyncError: SyncFailedException?,
     public val conflictedMutationCount: Int,
     public val isQueueCounted: Boolean,
+    public val isHeldByFullList: Boolean,
 )

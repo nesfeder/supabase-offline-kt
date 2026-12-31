@@ -10,7 +10,7 @@ ahead of it.
 | Store | What it holds | Bound |
 | --- | --- | --- |
 | The query cache | The rows the server answered to each list read, one entry per query | `cacheSizeBytes`, 100 MiB by default; the entries fetched longest ago go first |
-| The mutation queue | Every write not yet accepted by the server, with the user who made it, in the order it was made; the writes the server refused, on the rejected list; and the writes held after a conflict, on the conflicted list | The queue: none, a queued write is never evicted. Each list: its newest 100 entries; older ones go, and their writes are lost |
+| The mutation queue | Every write not yet accepted by the server, with the user who made it, in the order it was made; the writes the server refused, on the rejected list; and the writes held after a conflict, on the conflicted list | The queue: none, a queued write is never evicted. Each list: 100 entries of each user; when one is full, the next write it would take stays queued |
 | The file cache | Storage objects you downloaded | `fileCacheSizeBytes`, 256 MiB by default; the least recently used files go first |
 
 The first two share one SQLite database, `supabase_offline.db`, and the files sit beside it

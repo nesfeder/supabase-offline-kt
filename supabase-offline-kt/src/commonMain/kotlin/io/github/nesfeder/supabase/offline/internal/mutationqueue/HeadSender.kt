@@ -35,6 +35,8 @@ internal class HeadSender(
     private val currentIdentity: suspend () -> QueueIdentity?,
     /** Whose a request's bearer token is; `null` when the session decides it. */
     private val identityOfToken: ((token: String?) -> QueueIdentity?)?,
+    /** Told of a failed send that left its write queued, so that it is tried again. */
+    private val sendFailed: (Exception) -> Unit,
     private val engineLogger: EngineLogger,
 ) {
 
@@ -51,9 +53,10 @@ internal class HeadSender(
      * Sends queued mutation [mutationId] now if it is at the head of [identity]'s queue, nobody
      * else is sending it, and the session is still [identity]. On success [onAccepted] runs before
      * the mutation leaves the queue; a failure of [onAccepted] is logged, since the server has the
-     * write. [onLeftQueue] runs once it has left the queue, in the same hold of the send lock, so
-     * no other sender meets it gone before [onLeftQueue] has run. A caller canceled while the
-     * request is on the wire leaves the mutation queued.
+     * write. One that waits for a set-aside write is not sent ([MutationQueue.waitsForSetAside]): a
+     * pass moves it to that write's group. [onLeftQueue] runs once it has left the queue, in the
+     * same hold of the send lock, so no other sender meets it gone before [onLeftQueue] has run. A
+     * caller canceled while the request is on the wire leaves the mutation queued.
      */
     suspend fun <T> sendAtHead(
         mutationId: Long,
@@ -74,6 +77,9 @@ internal class HeadSender(
                 clearGeneration.value == generation &&
                     mutationId !in inFlight.value &&
                     currentIdentity() == identity &&
+                    // Asked first: a retry that takes the awaited write off the list gives this one
+                    // a new id, and it is then no longer at the head under this one
+                    !mutationQueue.waitsForSetAside(mutationId) &&
                     mutationQueue.isAtHead(mutationId, identity.storedValue)
             if (available) inFlight.update { sending -> sending + (mutationId to null) }
             available
@@ -95,13 +101,17 @@ internal class HeadSender(
                                 )
                                 HeadSendOutcome.NotAtHead
                             } else {
-                                headFailureOutcome(
-                                    mutationId,
-                                    sent,
-                                    newlyUnconfirmed,
-                                    generation,
-                                    staysQueuedOnAnswer,
-                                )
+                                headFailureOutcome<T>(
+                                        mutationId,
+                                        sent,
+                                        newlyUnconfirmed,
+                                        generation,
+                                        staysQueuedOnAnswer,
+                                    )
+                                    .also { outcome ->
+                                        if (outcome is HeadSendOutcome.StaysQueued)
+                                            sendFailed(outcome.cause)
+                                    }
                             }
                         }
                 }

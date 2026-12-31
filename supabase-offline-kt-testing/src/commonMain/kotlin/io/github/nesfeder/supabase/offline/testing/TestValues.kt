@@ -32,6 +32,7 @@ import io.github.nesfeder.supabase.offline.SyncFailedException
 import io.github.nesfeder.supabase.offline.SyncReport
 import io.github.nesfeder.supabase.offline.SyncStatus
 import io.github.nesfeder.supabase.offline.SyncStopReason
+import io.github.nesfeder.supabase.offline.UnrecognizedResponseException
 import io.github.nesfeder.supabase.offline.UploadOutcome
 import io.github.nesfeder.supabase.offline.fetchedAt
 import io.github.nesfeder.supabase.offline.hasPendingMutations
@@ -121,6 +122,17 @@ public fun mutationNotQueueableException(
 public fun networkDisabledException(
     message: String = "The library's network access is turned off"
 ): NetworkDisabledException = ValueConstructors.networkDisabledException(message)
+
+/**
+ * The failure of a write or an `rpc` answered with a success that is not the server's, such as a
+ * captive portal's page. `isNetworkOrConnectivityFailure()` is `true` for it.
+ *
+ * @param contentType the media type of the answer, or `null` for none.
+ */
+@OptIn(OfflineInternal::class)
+public fun unrecognizedResponseException(
+    contentType: String? = "text/html"
+): UnrecognizedResponseException = ValueConstructors.unrecognizedResponseException(contentType)
 
 /**
  * The failure of a call on a closed client, with the library's own message and no cause, as a test
@@ -564,6 +576,46 @@ public fun syncStatus(
         lastSyncError,
         conflictedMutationCount,
         isQueueCounted,
+    )
+
+/**
+ * Where the library stands with the queue and the network, saying whether a full list holds the
+ * queue; every field but [isHeldByFullList], which selects this overload, defaults to the state of
+ * a client that has done nothing yet and has counted its queue.
+ *
+ * @param network whether the library believes it can reach the network.
+ * @param pendingMutationCount the current user's queued writes.
+ * @param rejectedMutationCount the current user's rejected writes.
+ * @param isSyncing whether a sync pass is running.
+ * @param lastSyncedAt when the queue was last emptied by sending, or `null`.
+ * @param lastSyncError why the last pass stopped with writes still queued, or `null`.
+ * @param conflictedMutationCount the current user's writes on the conflicted list.
+ * @param isQueueCounted whether the counts have been read from the queue.
+ * @param isHeldByFullList whether the queue waits because the rejected or the conflicted list is
+ *   full.
+ */
+@OptIn(OfflineInternal::class)
+public fun syncStatus(
+    network: NetworkStatus = NetworkStatus.UNKNOWN,
+    pendingMutationCount: Int = 0,
+    rejectedMutationCount: Int = 0,
+    isSyncing: Boolean = false,
+    lastSyncedAt: Instant? = null,
+    lastSyncError: SyncFailedException? = null,
+    conflictedMutationCount: Int = 0,
+    isQueueCounted: Boolean = true,
+    isHeldByFullList: Boolean,
+): SyncStatus =
+    ValueConstructors.syncStatus(
+        network,
+        pendingMutationCount,
+        rejectedMutationCount,
+        isSyncing,
+        lastSyncedAt,
+        lastSyncError,
+        conflictedMutationCount,
+        isQueueCounted,
+        isHeldByFullList,
     )
 
 /**

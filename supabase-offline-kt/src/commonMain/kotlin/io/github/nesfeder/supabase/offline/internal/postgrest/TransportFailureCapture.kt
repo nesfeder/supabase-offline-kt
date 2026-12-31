@@ -47,8 +47,14 @@ internal sealed interface SendOutcome<out T> {
      * @property neverReachedServer Whether the request provably never reached the server: every
      *   attempt the engine made failed before connecting, none got a response of any kind, or —
      *   when no attempt reached the engine — [thrown] itself proves it.
+     * @property earlierAttemptMayHaveArrived Whether more than one attempt may have reached a
+     *   server, so [thrown], the last one's failure, does not speak for them all.
      */
-    data class Failed(val thrown: Exception, val neverReachedServer: Boolean) : SendOutcome<Nothing>
+    data class Failed(
+        val thrown: Exception,
+        val neverReachedServer: Boolean,
+        val earlierAttemptMayHaveArrived: Boolean,
+    ) : SendOutcome<Nothing>
 }
 
 /** Runs [send], watching what the HTTP engine does with it. Cancellation is rethrown. */
@@ -65,7 +71,11 @@ internal suspend fun <T> sendCapturingEngineFailure(send: suspend () -> T): Send
             } else {
                 capture.undeliveredAttempts == capture.attempts
             }
-        SendOutcome.Failed(failure, neverReachedServer)
+        SendOutcome.Failed(
+            failure,
+            neverReachedServer,
+            earlierAttemptMayHaveArrived = capture.attempts - capture.undeliveredAttempts > 1,
+        )
     }
 }
 

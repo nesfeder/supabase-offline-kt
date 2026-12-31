@@ -14,9 +14,9 @@ import kotlinx.coroutines.sync.Mutex
 /**
  * What every sender of the queue shares, the replay passes and the sends at the head: the send
  * lock, the mutations on the wire and whose they are, the passes in flight, the clear generation,
- * and the two checks both make, whether the session moved on and how many schema-cache misses a
- * write has met. One per replayer. See [MutationQueue] for where the send lock sits in the lock
- * order.
+ * and the checks they make: whether the session moved on, and how many schema-cache misses and
+ * failures of its own a write has met. One per replayer. See [MutationQueue] for where the send
+ * lock sits in the lock order.
  */
 internal class SendState(
     /** The queue whose sends this state guards. */
@@ -61,6 +61,9 @@ internal class SendState(
      * [CacheFreshness.tickNow] tick; see [schemaCacheMissReachesBound]. Guarded by [sendLock].
      */
     private val schemaCacheMissesCountedAt = mutableMapOf<Long, Long>()
+
+    /** [schemaCacheMissesCountedAt] for a write's failures by its own fault. */
+    private val ownFaultsCountedAt = mutableMapOf<Long, Long>()
 
     /** Whether this replayer has warned of a session whose token does not name its user. */
     private val warnedOfTokenNotNamingUser = MutableStateFlow(false)
@@ -115,10 +118,7 @@ internal class SendState(
      * [SCHEMA_CACHE_MISS_BOUND]. Caller holds [sendLock].
      */
     suspend fun schemaCacheMissReachesBound(mutationId: Long): Boolean {
-        val now = freshness.tickNow()
-        val last = schemaCacheMissesCountedAt[mutationId]
-        if (last != null && now - last < SCHEMA_CACHE_MISS_SPACING.inWholeNanoseconds) return false
-        schemaCacheMissesCountedAt[mutationId] = now
+        if (!isSpaced(schemaCacheMissesCountedAt, mutationId)) return false
         val misses = mutationQueue.recordSchemaCacheMiss(mutationId)
         engineLogger.warning {
             "PostgREST's schema cache does not know a table or column yet; " +
@@ -127,14 +127,43 @@ internal class SendState(
         return misses >= SCHEMA_CACHE_MISS_BOUND
     }
 
-    /** Forgets the schema-cache misses counted for mutation [mutationId], which left the queue. */
-    fun forgetSchemaCacheMisses(mutationId: Long) {
-        schemaCacheMissesCountedAt -= mutationId
+    /**
+     * Counts a failure of mutation [mutationId] that is its own fault, as
+     * [schemaCacheMissReachesBound] counts a miss, and apart from the misses, and says whether they
+     * reached [OWN_FAULT_BOUND]. Caller holds [sendLock].
+     */
+    suspend fun ownFaultReachesBound(mutationId: Long): Boolean {
+        if (!isSpaced(ownFaultsCountedAt, mutationId)) return false
+        val failures = mutationQueue.recordOwnFault(mutationId)
+        engineLogger.warning {
+            "The database failed a queued write by the write's own fault; " +
+                "failure $failures of $OWN_FAULT_BOUND before it is set aside"
+        }
+        return failures >= OWN_FAULT_BOUND
     }
 
-    /** Forgets every schema-cache miss counted: local data was cleared. Caller holds [sendLock]. */
-    fun forgetSchemaCacheMisses() {
+    /**
+     * Whether a failure of mutation [mutationId] now counts: [countedAt] holds none less than
+     * [SCHEMA_CACHE_MISS_SPACING] ago. One that counts is noted there. Caller holds [sendLock].
+     */
+    private fun isSpaced(countedAt: MutableMap<Long, Long>, mutationId: Long): Boolean {
+        val now = freshness.tickNow()
+        val last = countedAt[mutationId]
+        if (last != null && now - last < SCHEMA_CACHE_MISS_SPACING.inWholeNanoseconds) return false
+        countedAt[mutationId] = now
+        return true
+    }
+
+    /** Forgets when mutation [mutationId]'s failures were counted: it left the queue. */
+    fun forgetCountedFailures(mutationId: Long) {
+        schemaCacheMissesCountedAt -= mutationId
+        ownFaultsCountedAt -= mutationId
+    }
+
+    /** Forgets when every failure was counted: local data was cleared. Caller holds [sendLock]. */
+    fun forgetCountedFailures() {
         schemaCacheMissesCountedAt.clear()
+        ownFaultsCountedAt.clear()
     }
 }
 
@@ -144,5 +173,11 @@ internal class SendState(
  */
 private const val SCHEMA_CACHE_MISS_BOUND = 10
 
-/** How long after a counted schema-cache miss the next one counts, in one process. */
+/**
+ * Failures by a write's own fault after which it is set aside. Fewer than the misses: the database
+ * ran the statement and said what is wrong, and the write can be sent again from the list.
+ */
+internal const val OWN_FAULT_BOUND = 5
+
+/** How long after a counted failure the next of its kind counts, in one process. */
 private val SCHEMA_CACHE_MISS_SPACING = 30.seconds

@@ -42,6 +42,7 @@ internal data class ServerError(
  * @property rejectedAt When the write was refused.
  * @property bodyOmittedChars The size of the body when it was too large to keep on the rejected
  *   list and was dropped from it, or `null` when it was kept. Such a write cannot be retried.
+ * @property setAsideWith [StoredRejection.setAsideWith].
  */
 internal data class RejectedMutation(
     val id: Long,
@@ -54,6 +55,7 @@ internal data class RejectedMutation(
     val message: String,
     val rejectedAt: Instant,
     val bodyOmittedChars: Int? = null,
+    val setAsideWith: Long? = null,
 )
 
 /**
@@ -123,9 +125,9 @@ internal sealed interface SyncStop {
     data object SessionChanged : SyncStop
 
     /**
-     * The next write is being sent right now by the call that made it, so the pass stopped rather
-     * than send it twice or overtake it. That call asks for another pass when it lands with more
-     * pending.
+     * The next write is being sent right now by the call that made it or by another pass, so the
+     * pass stopped rather than send it twice or overtake it. Whoever ran it waits for that sender
+     * to let go, and runs another.
      */
     data object HeadInFlight : SyncStop
 
@@ -160,4 +162,26 @@ internal sealed interface SyncStop {
      * @property cause The refusal.
      */
     data class HeldBehindEarlierMutations(val mutationId: Long, val cause: Throwable) : SyncStop
+
+    /**
+     * The next write has to leave the queue for the rejected or the conflicted list, and that list
+     * has no room, so it stays queued and holds the writes behind it: no write is dropped to make
+     * room for another.
+     */
+    data object ListFull : SyncStop
+
+    /**
+     * A pass of the library's own timer stopped at a write that would add its rows a second time if
+     * an earlier send of it arrived ([MutationQueue.mayAddRowsAgain]). It waits, with the writes
+     * behind it, for a pass something else asks for.
+     */
+    data object MayAddRowsAgain : SyncStop
 }
+
+/** The failure that stopped a pass for a reason that may pass, or `null` when none did. */
+internal fun SyncStop.failureOrNull(): Throwable? =
+    when (this) {
+        is SyncStop.TransientFailure -> cause
+        is SyncStop.HeldBehindEarlierMutations -> cause
+        else -> null
+    }

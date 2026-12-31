@@ -8,7 +8,7 @@ import SupabaseOfflineCore
 ///
 /// It is an entry of the one rejected list: ``SupabaseOfflineClient/dismissRejectedMutation(id:)``
 /// and ``SupabaseOfflineClient/retryRejectedMutation(id:)`` take its id, ``SyncStatus/rejectedMutationCount``
-/// counts it, and it shares the list's bound of 100 entries.
+/// counts it, and it shares the list's bound of 100 entries of each user.
 public struct RejectedUpload: Sendable, Hashable, Identifiable {
 
     /// The upload's id, as it had in the queue and in ``UploadOutcome/queued(pendingUpload:)``.

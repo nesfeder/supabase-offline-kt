@@ -11,6 +11,7 @@ import io.github.jan.supabase.postgrest.query.request.InsertRequestBuilder
 import io.github.jan.supabase.postgrest.query.request.SelectRequestBuilder
 import io.github.jan.supabase.postgrest.query.request.UpsertRequestBuilder
 import io.github.jan.supabase.postgrest.result.PostgrestResult
+import io.github.nesfeder.supabase.offline.UnrecognizedResponseException
 import io.github.nesfeder.supabase.offline.internal.network.NetworkAccess
 import io.github.nesfeder.supabase.offline.internal.sendUnlessClosing
 import kotlinx.serialization.json.JsonArray
@@ -72,6 +73,9 @@ internal interface RemoteTable : DryRunProbe, ReadShapeProbe {
 /**
  * The [RemoteTable] over a real [PostgrestQueryBuilder].
  *
+ * A write whose success is not PostgREST's own throws [UnrecognizedResponseException]; see
+ * [sendingRows].
+ *
  * @property builder The underlying [PostgrestQueryBuilder] instance.
  * @param readShapePostgrest the instance the read-shape check builds reads through; see
  *   [readShapePostgrestOf]. The client shares one across its handles.
@@ -90,6 +94,7 @@ internal class SupabaseRemoteTable(
         builder.postgrest.supabaseClient.installDryRunCheck()
         builder.postgrest.supabaseClient.installReadShapeCheck()
         builder.postgrest.supabaseClient.installTransportFailureCapture()
+        builder.postgrest.supabaseClient.installAcceptedTypesCheck()
     }
 
     private val dryRunProbe = PreferHeaderDryRunProbe(builder.postgrest.supabaseClient)
@@ -143,7 +148,9 @@ internal class SupabaseRemoteTable(
         request: InsertRequestBuilder.() -> Unit,
     ): PostgrestResult {
         networkAccess.ensureEnabled()
-        return supabaseClient.sendUnlessClosing { builder.insert(body, request) }
+        return sendingRows {
+            supabaseClient.sendUnlessClosing { builder.insert(body, request) }
+        }
     }
 
     /** @see RemoteTable.upsert */
@@ -152,7 +159,9 @@ internal class SupabaseRemoteTable(
         request: UpsertRequestBuilder.() -> Unit,
     ): PostgrestResult {
         networkAccess.ensureEnabled()
-        return supabaseClient.sendUnlessClosing { builder.upsert(body, request) }
+        return sendingRows {
+            supabaseClient.sendUnlessClosing { builder.upsert(body, request) }
+        }
     }
 
     /** @see RemoteTable.update */
@@ -161,13 +170,17 @@ internal class SupabaseRemoteTable(
         request: PostgrestRequestBuilder.() -> Unit,
     ): PostgrestResult {
         networkAccess.ensureEnabled()
-        return supabaseClient.sendUnlessClosing { builder.update(body, request) }
+        return sendingRows {
+            supabaseClient.sendUnlessClosing { builder.update(body, request) }
+        }
     }
 
     /** @see RemoteTable.delete */
     override suspend fun delete(request: PostgrestRequestBuilder.() -> Unit): PostgrestResult {
         networkAccess.ensureEnabled()
-        return supabaseClient.sendUnlessClosing { builder.delete(request) }
+        return sendingRows {
+            supabaseClient.sendUnlessClosing { builder.delete(request) }
+        }
     }
 
     /** @see PreferHeaderDryRunProbe */

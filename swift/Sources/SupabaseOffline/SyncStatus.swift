@@ -52,6 +52,16 @@ public struct SyncStatus: Sendable {
     /// last value at ``SupabaseOfflineClient/close()`` included.
     public let isQueueCounted: Bool
 
+    /// Whether a queued write, and every later one of the current user, waits because the rejected or
+    /// the conflicted list is full: the write has to go to that list, neither list drops an entry to
+    /// make room, and nothing is sent until one is dismissed, retried or resolved
+    /// (``SupabaseOfflineClient/dismissRejectedMutation(id:)``,
+    /// ``SupabaseOfflineClient/retryRejectedMutation(id:)``). It is no failure, so ``lastSyncError``
+    /// says nothing of it: show it, with the way to those lists. `true` from the pass that found no
+    /// room; a new client finds out with its first pass. `false` as soon as an entry leaves either
+    /// list, or the write leaves the queue.
+    public let isHeldByFullList: Bool
+
     /// Built by the package, and by the testing product's factories.
     package init(
         network: NetworkStatus,
@@ -61,7 +71,8 @@ public struct SyncStatus: Sendable {
         lastSyncedAt: Date?,
         lastSyncError: OfflineError?,
         conflictedMutationCount: Int = 0,
-        isQueueCounted: Bool = true
+        isQueueCounted: Bool = true,
+        isHeldByFullList: Bool = false
     ) {
         self.network = network
         self.pendingMutationCount = pendingMutationCount
@@ -71,6 +82,7 @@ public struct SyncStatus: Sendable {
         self.lastSyncError = lastSyncError
         self.conflictedMutationCount = conflictedMutationCount
         self.isQueueCounted = isQueueCounted
+        self.isHeldByFullList = isHeldByFullList
     }
 }
 
@@ -90,6 +102,7 @@ extension SyncStatus: Equatable {
             && lhs.lastSyncError?.isNetworkOrConnectivityFailure == rhs.lastSyncError?.isNetworkOrConnectivityFailure
             && lhs.conflictedMutationCount == rhs.conflictedMutationCount
             && lhs.isQueueCounted == rhs.isQueueCounted
+            && lhs.isHeldByFullList == rhs.isHeldByFullList
     }
 }
 
@@ -116,7 +129,8 @@ extension SyncStatus {
             lastSyncedAt: status.lastSyncedAtEpochMillis.map { Date(epochMilliseconds: $0.int64Value) },
             lastSyncError: status.lastSyncError.flatMap { OfflineError.thrown(for: $0) as? OfflineError },
             conflictedMutationCount: Int(status.conflictedMutationCount),
-            isQueueCounted: status.isQueueCounted
+            isQueueCounted: status.isQueueCounted,
+            isHeldByFullList: status.isHeldByFullList
         )
     }
 }

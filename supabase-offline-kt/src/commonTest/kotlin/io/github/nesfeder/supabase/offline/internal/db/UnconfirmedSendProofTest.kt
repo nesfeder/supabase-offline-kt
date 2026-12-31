@@ -88,6 +88,47 @@ class UnconfirmedSendProofTest {
     }
 
     @Test
+    fun an_answer_that_a_retry_did_not_run_says_nothing_of_the_attempt_before_it() = runTest {
+        val answers =
+            listOf(
+                HttpStatusCode.TooManyRequests to "none",
+                HttpStatusCode.ServiceUnavailable to "PGRST000",
+            )
+        for ((status, code) in answers) {
+            // Given — the first attempt commits and loses its response, the app's retry is told
+            // that it did not run
+            val store = newTestStore()
+            val server = FakeRelationalPostgrestServer()
+            val answer = server.recorder.answer
+            var attempts = 0
+            server.recorder.answer = { request ->
+                if (request.method == "POST") attempts++
+                if (request.method == "POST" && attempts == 2) {
+                    postgrestError(status, code = code)
+                } else {
+                    server.loseResponseAfterCommit = { lost -> lost.method == "POST" }
+                    answer(request)
+                }
+            }
+            val retrying = clientRetryingOn(server.recorder)
+            newTestOfflineTable(delegate = retrying.postgrest.from(TABLE), store = store)
+                .insert(rows("""[{"id":"k1","title":"Buy milk"}]"""))
+            server.recorder.answer = answer
+            server.loseResponseAfterCommit = { false }
+
+            // When
+            val report =
+                newTestMutationQueueReplayer(store = store, supabase = server.supabaseClient())
+                    .sync()
+
+            // Then — the committed row is taken as its own, not refused as a duplicate
+            assertEquals(2, attempts, code)
+            assertEquals(emptyList(), report.rejected, code)
+            assertEquals(1, report.syncedCount, code)
+        }
+    }
+
+    @Test
     fun a_response_to_an_earlier_attempt_proves_the_request_left_the_device() = runTest {
         // Given — a gateway answers the first attempt 502; the retry cannot connect
         var attempts = 0

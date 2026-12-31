@@ -19,7 +19,8 @@ package io.github.nesfeder.supabase.offline
  *
  * @property syncedCount the writes this call sent and the server accepted.
  * @property rejected the row writes the server refused for good during this call, now on the
- *   rejected list ([Offline.rejectedMutations]) unless local data was cleared since.
+ *   rejected list ([Offline.rejectedMutations]) unless local data was cleared since, those set
+ *   aside among them ([Offline.Config.setAsideFailingWrites]).
  * @property remainingCount the writes still queued when the call returned. More than zero when the
  *   call was stopped short, and [SyncReport.stopReason] says why: the network could not be reached,
  *   the server or the device failed in a way that may pass, the session was not ready or changed,

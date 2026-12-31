@@ -78,12 +78,14 @@ import io.github.nesfeder.supabase.offline.internal.postgrest.OfflineTable
 import io.github.nesfeder.supabase.offline.internal.postgrest.ResponseTrustPolicy
 import io.github.nesfeder.supabase.offline.internal.postgrest.decodeFilterOrNull
 import io.github.nesfeder.supabase.offline.internal.postgrest.encodeFilter
+import io.github.nesfeder.supabase.offline.internal.postgrest.installAcceptedTypesCheck
 import io.github.nesfeder.supabase.offline.internal.postgrest.installCommittedDryRunReport
 import io.github.nesfeder.supabase.offline.internal.postgrest.installDryRunCheck
 import io.github.nesfeder.supabase.offline.internal.postgrest.installReadShapeCheck
 import io.github.nesfeder.supabase.offline.internal.postgrest.installTransportFailureCapture
 import io.github.nesfeder.supabase.offline.internal.postgrest.readShapePostgrestOf
 import io.github.nesfeder.supabase.offline.internal.postgrest.refreshWakeUps
+import io.github.nesfeder.supabase.offline.internal.postgrest.sendingCall
 import io.github.nesfeder.supabase.offline.internal.realtime.ServerChangeFeed
 import io.github.nesfeder.supabase.offline.internal.realtime.WatchedTable
 import io.github.nesfeder.supabase.offline.internal.storage.CachingBucketApi
@@ -93,12 +95,14 @@ import io.github.nesfeder.supabase.offline.internal.storage.QueuedUploadWriter
 import io.github.nesfeder.supabase.offline.internal.storage.QueuedUploads
 import io.github.nesfeder.supabase.offline.internal.storage.StorageFileCache
 import io.github.nesfeder.supabase.offline.internal.storage.installDownloadStatusCheck
+import io.github.nesfeder.supabase.offline.internal.storage.installStorageAnswerCheck
 import io.github.nesfeder.supabase.offline.internal.storage.isQueuedUpload
 import io.github.nesfeder.supabase.offline.internal.storage.markFileUsed
 import io.github.nesfeder.supabase.offline.internal.storage.renderImagePathOf
 import io.github.nesfeder.supabase.offline.internal.storage.syncFileToDisk
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -435,20 +439,26 @@ internal class OfflineClient(
             isSessionSettledNow = sessionIdentity::isReplaySessionSettledNow,
             identityOfToken = sessionIdentity.tokenIdentity?.let { source -> source::identityOf },
             uploadSends = queuedUploads,
+            setsAsideFailingWrites = config.setAsideFailingWrites,
+            // Read when a send fails, by when it is built
+            sendFailed = { cause -> automaticReplay.sendFailed(cause) },
         )
 
     /**
      * Runs the replay passes the engine starts on its own, in the client's scope so [close] stops
      * them.
      */
-    private val automaticReplay =
+    private val automaticReplay: AutomaticReplay =
         AutomaticReplay(
             scope = clientScope,
             engineLogger = engineLogger,
             clock = clock,
             networkStatus = { networkAccess.status },
-        ) {
-            mutationQueueReplayer.sync()
+            retriesFailures = autoSync,
+            chance = Random::nextDouble,
+            awaitOtherSenders = { mutationQueueReplayer.awaitOtherSenders() },
+        ) { isTimed ->
+            mutationQueueReplayer.sync(isTimed = isTimed)
         }
 
     /**
@@ -527,7 +537,9 @@ internal class OfflineClient(
         supabaseClient.installDryRunCheck()
         supabaseClient.installReadShapeCheck()
         supabaseClient.installTransportFailureCapture()
+        supabaseClient.installAcceptedTypesCheck()
         supabaseClient.installDownloadStatusCheck()
+        supabaseClient.installStorageAnswerCheck()
         supabaseClient.installCommittedDryRunReport(::reportCommittedDryRunOnce)
         networkAccess.watchIn(
             clientScope,
@@ -613,7 +625,9 @@ internal class OfflineClient(
     ): PostgrestResult = operationGate.call {
         ensurePostgrestInstalled()
         networkAccess.ensureEnabled()
-        supabaseClient.sendUnlessClosing { supabaseClient.postgrest.rpc(function, request) }
+        sendingCall {
+            supabaseClient.sendUnlessClosing { supabaseClient.postgrest.rpc(function, request) }
+        }
     }
 
     override suspend fun rpc(
@@ -623,8 +637,10 @@ internal class OfflineClient(
     ): PostgrestResult = operationGate.call {
         ensurePostgrestInstalled()
         networkAccess.ensureEnabled()
-        supabaseClient.sendUnlessClosing {
-            supabaseClient.postgrest.rpc(function, parameters, request)
+        sendingCall {
+            supabaseClient.sendUnlessClosing {
+                supabaseClient.postgrest.rpc(function, parameters, request)
+            }
         }
     }
 
@@ -745,6 +761,8 @@ internal class OfflineClient(
             }
         if (!mutationQueue.dismissRejectedMutationOf(id, identity.storedValue)) return@call
         upload?.let { entry -> queuedUploads.release(entry) }
+        // A full list holds the queue: what it held goes now there is room
+        sessionCoordinator.requestPassUnlessQueueEmpty(identity, onEdge = false)
     }
 
     override suspend fun retryRejectedMutation(id: Long): Unit = operationGate.call {
@@ -796,8 +814,11 @@ internal class OfflineClient(
                 "This conflicted mutation cannot be settled that way"
             }
             if (requeue is ConflictRequeue.Requeued) automaticReplay.requestPass()
-            if (requeue == ConflictRequeue.Dropped)
+            if (requeue == ConflictRequeue.Dropped) {
                 showServerSideOf(entry, identity.storedValue, startedAtTick)
+                // As after a dismissal: a full list holds the queue
+                sessionCoordinator.requestPassUnlessQueueEmpty(identity, onEdge = false)
+            }
         }
 
     /**
@@ -978,6 +999,7 @@ internal class OfflineClient(
             message = message,
             rejectedAt = rejectedAt,
             isRetryable = bodyOmittedChars == null,
+            setAsideWith = setAsideWith,
         )
 
     /** This engine report as the app sees it. */

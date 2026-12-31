@@ -14,13 +14,14 @@ import kotlin.coroutines.ContinuationInterceptor
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 
@@ -61,13 +62,14 @@ class BackgroundPassCoalescingTest {
             else okJson("[]")
         }
 
-        // When — twenty writes join the queue behind it, and every pass they start has run
+        // When — twenty writes join the queue behind it, and the passes of the first second and a
+        // half have run: one, and the one that waited out its failure
         repeat(20) { index ->
             client.from(TABLE).update(Json.parseToJsonElement("""{"title":"w$index"}""")) {
                 filter { eq("id", index + 1) }
             }
         }
-        advanceUntilIdle()
+        advanceTimeBy(1_500.milliseconds)
         clientScope.cancel()
 
         // Then — the engine did retry the failing write, a couple of times at most, not twenty

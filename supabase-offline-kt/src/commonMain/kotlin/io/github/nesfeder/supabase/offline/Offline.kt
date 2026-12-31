@@ -146,6 +146,8 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * @param request the request: the HTTP method, a count, filters on the result.
      * @return the server's response.
      * @throws OfflineClientClosedException when the client is closed.
+     * @throws UnrecognizedResponseException when a success is not JSON, nor a type the request
+     *   accepts: a captive portal's page, not the function's result.
      * @throws IllegalStateException when [Postgrest] is not installed.
      */
     @Throws(Throwable::class)
@@ -163,6 +165,8 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * @param request the request: the HTTP method, a count, filters on the result.
      * @return the server's response.
      * @throws OfflineClientClosedException when the client is closed.
+     * @throws UnrecognizedResponseException when a success is not JSON, nor a type the request
+     *   accepts: a captive portal's page, not the function's result.
      * @throws IllegalStateException when [Postgrest] is not installed.
      */
     @Throws(Throwable::class)
@@ -218,7 +222,8 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * Removes one of the current user's queued writes without sending it: **destructive**. The
      * write is lost, and the rows it changed show again as the server last sent them. It is the way
      * out of a write the server keeps failing (a `5xx` it never stops answering), which holds every
-     * later write of the user behind it; once it is gone, what waited behind it is sent.
+     * later write of the user behind it unless [Config.setAsideFailingWrites] sets it aside; once
+     * it is gone, what waited behind it is sent.
      *
      * When the write is being sent at that moment, this waits for the send to end, then discards it
      * if it is still queued. Nothing happens when no queued write of the current user has this id:
@@ -235,10 +240,13 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * app shows so its user can fix or drop a write that will never go through on its own.
      *
      * The list is kept on the device across restarts until each entry is dismissed or retried, and
-     * holds the newest 100 entries of every user together, within a size bound; when it is full,
-     * the oldest entries go, and their writes are lost, with nothing to report it. Let the user
-     * dismiss or retry each entry, so the list stays short. It shows the current user's entries,
-     * and those with no user recorded that they may take over; never another user's.
+     * holds at most 100 entries of each user, within a size bound. No entry leaves it to make room:
+     * while it is full, the next write it would take stays queued and holds the user's later ones
+     * ([SyncStatus.isHeldByFullList], [SyncStopReason.ListFull]), until an entry is dismissed or
+     * retried. So an app that does neither stops sending at the hundredth refusal. A write
+     * [Config.setAsideFailingWrites] set aside is listed too, its [RejectedMutation.setAsideWith]
+     * set. It shows the current user's entries, and those with no user recorded that they may take
+     * over; never another user's.
      *
      * A write sent at once, because nothing of the user was queued ahead of it, that the server
      * refuses is not listed: its caller gets the server's error, as from supabase-kt. A collection
@@ -272,8 +280,13 @@ public interface Offline : SupabasePlugin<Offline.Config> {
     /**
      * Queues a refused write again, at the end of the current user's queue and under a new id, and
      * asks for it to be sent: for when the cause has been fixed, such as a missing parent row or a
-     * policy. It leaves the rejected list. Nothing happens when the current user has no entry with
-     * this id.
+     * policy. It leaves the rejected list. An entry that was set aside
+     * ([RejectedMutation.setAsideWith]) goes back with every entry still listed that was set aside
+     * with it, in the order they were made, and goes ahead of any later write to the same rows that
+     * is still queued, which gets a new id. On a table with a version column, one whose row changed
+     * on the server since, in a column it sets, is parked on the conflicted list
+     * ([conflictedMutations]) without asking the resolver. Nothing happens when the current user
+     * has no entry with this id.
      *
      * @param id the entry's [RejectedMutation.id].
      * @throws IllegalArgumentException when the entry cannot be retried
@@ -289,12 +302,12 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * changes: what an app shows so its user can choose between their change and the server's.
      *
      * The list is kept on the device across restarts until each entry is resolved or dismissed, and
-     * holds the newest 100 entries of every user together, within a size bound, as
-     * [rejectedMutations] does; when it is full, the oldest entries go, and their writes are lost.
-     * It shows the current user's entries, and those with no user recorded that they may take over;
-     * never another user's. Only a write to a table with a version column ([Config.versionColumns])
-     * can end up here. A collection live at [close] completes, so `first()` on one that has not
-     * emitted yet throws [NoSuchElementException]; collected after [close], the flow fails with
+     * holds at most 100 entries of each user, within a size bound, as [rejectedMutations] does; no
+     * entry leaves it to make room, and while it is full the queue waits as it does there. It shows
+     * the current user's entries, and those with no user recorded that they may take over; never
+     * another user's. Only a write to a table with a version column ([Config.versionColumns]) can
+     * end up here. A collection live at [close] completes, so `first()` on one that has not emitted
+     * yet throws [NoSuchElementException]; collected after [close], the flow fails with
      * [IllegalStateException].
      *
      * @return the flow of lists.
@@ -346,7 +359,8 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * The pass first waits, for a bounded time, for the session to settle (signed in, or signed
      * out); it does not wait when the network is known to be down. A failure that may pass (no
      * connection, a `401`, `408`, `429` or `5xx`) stops it with every remaining write still queued,
-     * so no write overtakes an earlier one; it is not thrown, and [SyncReport.stopReason] and
+     * so no write overtakes an earlier one, though [Config.setAsideFailingWrites] sets a write
+     * aside whose own fault a `5xx` keeps being; it is not thrown, and [SyncReport.stopReason] and
      * [SyncStatus.lastSyncError] say what it was. A write the server refuses for good (another
      * `4xx`) goes to [rejectedMutations], and the pass goes on. A guarded write whose row moved on
      * the server ([Config.versionColumns]) is settled by [Config.conflictResolver] and sent again,
@@ -647,16 +661,46 @@ public interface Offline : SupabasePlugin<Offline.Config> {
          *
          * When `true`, it sends them when the session settles into a user with writes queued, when
          * the network comes back, and, for a client without Auth (whose session is settled from the
-         * start), once when the client opens with writes an earlier run left queued. The first two
-         * end at once any wait a failed pass left before the next, though never before a server's
-         * `Retry-After` has passed. `false` stops all three; the app then calls
-         * [syncPendingMutations] itself. Either way, a write queued behind an earlier one of the
-         * same user is sent by itself once that one is, as is what a sent, refused or discarded
-         * write leaves queued, and a retried rejection: a write made online would otherwise wait
-         * for the app with nothing to show for it. While the monitor says offline, the library
-         * makes one failed attempt by itself, then waits for the network, the session or the app.
+         * start), once when the client opens with writes an earlier run left queued. It also tries
+         * a write again by itself after a send that failed for a reason that may pass: after about
+         * a second, then twice as long each time, up to about a minute, and never before a server's
+         * `Retry-After`; not while the monitor says offline, and not once nothing waits. An insert
+         * without its key whose answer was lost, or did not say whether the write ran, waits for
+         * one of the others, since the server may have it and would add it again: give inserts an
+         * id made on the device. The first two end at once any wait a failed pass left before the
+         * next, though never before a server's `Retry-After` has passed. `false` stops all of it;
+         * the app then calls [syncPendingMutations] itself. Either way, a write queued behind an
+         * earlier one of the same user is sent by itself once that one is, as is what a sent,
+         * refused or discarded write leaves queued, and a retried rejection: a write made online
+         * would otherwise wait for the app with nothing to show for it. While the monitor says
+         * offline, the library makes one failed attempt by itself, then waits for the network, the
+         * session or the app.
          */
         public var autoSync: Boolean = true
+
+        /**
+         * Whether a queued write that keeps failing by its own fault is set aside, so the writes
+         * behind it can go; `false` by default, and a write the server answers with a `5xx` then
+         * holds every later write of its user until it passes or the app discards it.
+         *
+         * When `true`, a replay the database itself failed is counted: a PostgREST error with a
+         * SQLSTATE that names neither the connection, a lock, the server's resources nor its
+         * operator (a trigger that raises an internal error, say), answered `5xx`, or `401` where
+         * the role may not write. At the fifth, counted at least 30 seconds apart, the write moves
+         * to the rejected list with [RejectedMutation.setAsideWith] set, and the pass goes on. The
+         * user's later writes to the same rows, and those that name a row it creates, go with it
+         * and in order, as does such a write made while they are on the list, which returns
+         * [MutationOutcome.Queued]; [retryRejectedMutation] on any of them queues them all again. A
+         * write the list cannot keep whole, with the writes that go with it, stays queued and holds
+         * the queue as without this option.
+         *
+         * A failure that may be anyone's never counts: no connection or no answer, a gateway's
+         * page, a `408`, `429`, `502`, `503` or `504`, a statement timeout, a serialization
+         * failure. Neither does a queued upload's, since Storage's `500` does not say whose it is.
+         *
+         * Turn it on only in an app that shows its user the rejected list and offers a retry.
+         */
+        public var setAsideFailingWrites: Boolean = false
 
         /**
          * Whether a client without the Auth plugin tells its users apart by the access token its

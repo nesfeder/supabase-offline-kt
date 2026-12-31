@@ -324,7 +324,7 @@ class RejectedMutationListTest {
     }
 
     @Test
-    fun the_list_keeps_the_newest_hundred() = runTest {
+    fun a_full_list_keeps_its_hundred_and_the_rest_stay_queued() = runTest {
         // Given — 105 writes the server refuses
         repeat(105) { index ->
             store.mutationQueue.enqueueInsert(table = TABLE, body = rows("""[{"n":$index}]"""))
@@ -334,10 +334,14 @@ class RejectedMutationListTest {
         // When
         replayer.sync()
 
-        // Then — the oldest five went first
+        // Then — the first hundred are listed, and none of the others was dropped
         val ids = store.mutationQueue.rejectedList.rejections().map { it.id }
         assertEquals(MAX_REJECTED_MUTATIONS, ids.size)
-        assertEquals((6L..105L).toList(), ids)
+        assertEquals((1L..100L).toList(), ids)
+        assertEquals(
+            (101L..105L).toList(),
+            store.mutationQueue.allPendingMutations().map { it.id },
+        )
     }
 
     @Test

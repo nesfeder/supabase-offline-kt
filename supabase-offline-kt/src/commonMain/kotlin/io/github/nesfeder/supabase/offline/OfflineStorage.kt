@@ -80,8 +80,8 @@ internal constructor(
      * it again at the end of the user's queue).
      *
      * They are entries of the one rejected list: [SyncStatus.rejectedMutationCount] counts them,
-     * they share its bound of 100 entries, and [Offline.rejectedMutations] lists the refused row
-     * writes beside them. Whose they are, and how the flow ends, is as for
+     * they share its bound of 100 entries of each user, and [Offline.rejectedMutations] lists the
+     * refused row writes beside them. Whose they are, and how the flow ends, is as for
      * [Offline.rejectedMutations].
      *
      * @return the flow of lists.

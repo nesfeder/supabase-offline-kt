@@ -503,4 +503,16 @@ struct TestValuesTests {
         #expect(startingWithConflicts.conflictedMutationCount == 3)
         #expect(starting != syncStatus())
     }
+
+    @Test func aSyncStatusCanSayAFullListHoldsTheQueue() {
+        // When
+        let held = syncStatus(pendingMutationCount: 1, rejectedMutationCount: 100, isHeldByFullList: true)
+
+        // Then
+        #expect(held.isHeldByFullList)
+        #expect(held.isQueueCounted)
+        #expect(held.lastSyncError == nil)
+        #expect(!syncStatus().isHeldByFullList)
+        #expect(held != syncStatus(pendingMutationCount: 1, rejectedMutationCount: 100))
+    }
 }

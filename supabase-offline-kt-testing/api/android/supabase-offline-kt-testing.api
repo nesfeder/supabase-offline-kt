@@ -86,8 +86,12 @@ public final class io/github/nesfeder/supabase/offline/testing/TestValuesKt {
 	public static final fun syncStatus (Lio/github/nesfeder/supabase/offline/NetworkStatus;IIZLkotlin/time/Instant;Lio/github/nesfeder/supabase/offline/SyncFailedException;)Lio/github/nesfeder/supabase/offline/SyncStatus;
 	public static final fun syncStatus (Lio/github/nesfeder/supabase/offline/NetworkStatus;IIZLkotlin/time/Instant;Lio/github/nesfeder/supabase/offline/SyncFailedException;I)Lio/github/nesfeder/supabase/offline/SyncStatus;
 	public static final fun syncStatus (Lio/github/nesfeder/supabase/offline/NetworkStatus;IIZLkotlin/time/Instant;Lio/github/nesfeder/supabase/offline/SyncFailedException;IZ)Lio/github/nesfeder/supabase/offline/SyncStatus;
+	public static final fun syncStatus (Lio/github/nesfeder/supabase/offline/NetworkStatus;IIZLkotlin/time/Instant;Lio/github/nesfeder/supabase/offline/SyncFailedException;IZZ)Lio/github/nesfeder/supabase/offline/SyncStatus;
 	public static synthetic fun syncStatus$default (Lio/github/nesfeder/supabase/offline/NetworkStatus;IIZLkotlin/time/Instant;Lio/github/nesfeder/supabase/offline/SyncFailedException;IILjava/lang/Object;)Lio/github/nesfeder/supabase/offline/SyncStatus;
 	public static synthetic fun syncStatus$default (Lio/github/nesfeder/supabase/offline/NetworkStatus;IIZLkotlin/time/Instant;Lio/github/nesfeder/supabase/offline/SyncFailedException;ILjava/lang/Object;)Lio/github/nesfeder/supabase/offline/SyncStatus;
 	public static synthetic fun syncStatus$default (Lio/github/nesfeder/supabase/offline/NetworkStatus;IIZLkotlin/time/Instant;Lio/github/nesfeder/supabase/offline/SyncFailedException;IZILjava/lang/Object;)Lio/github/nesfeder/supabase/offline/SyncStatus;
+	public static synthetic fun syncStatus$default (Lio/github/nesfeder/supabase/offline/NetworkStatus;IIZLkotlin/time/Instant;Lio/github/nesfeder/supabase/offline/SyncFailedException;IZZILjava/lang/Object;)Lio/github/nesfeder/supabase/offline/SyncStatus;
+	public static final fun unrecognizedResponseException (Ljava/lang/String;)Lio/github/nesfeder/supabase/offline/UnrecognizedResponseException;
+	public static synthetic fun unrecognizedResponseException$default (Ljava/lang/String;ILjava/lang/Object;)Lio/github/nesfeder/supabase/offline/UnrecognizedResponseException;
 }
 
