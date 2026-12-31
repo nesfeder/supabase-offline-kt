@@ -23,7 +23,7 @@ Pin the minor you have tested:
 === "Gradle"
 
     ```kotlin
-    implementation("io.github.nesfeder.supabase-offline:supabase-offline-kt:0.4.0")
+    implementation("io.github.nesfeder.supabase-offline:supabase-offline-kt:0.5.0")
     ```
 
     Gradle takes the version you name. If another library in your build asks for a newer
@@ -32,7 +32,7 @@ Pin the minor you have tested:
 === "Swift Package Manager"
 
     ```swift
-    .package(url: "https://github.com/nesfeder/supabase-offline-swift", .upToNextMinor(from: "0.4.0"))
+    .package(url: "https://github.com/nesfeder/supabase-offline-swift", .upToNextMinor(from: "0.5.0"))
     ```
 
     Use `.upToNextMinor`, not `from:` on its own, which accepts every version up to 1.0.0, and so
@@ -54,8 +54,8 @@ Semantic versioning in the usual sense:
    `io.github.nesfeder.supabase.offline.testing`, on Android, `iosArm64` and `iosSimulatorArm64`.
    Both source compatibility (your code still compiles) and binary compatibility (a library
    compiled against the old version still links) count.
-   One exception to the first: a minor release may add a case to a sealed type, as the release after
-   0.4.0 adds `MutationStrategy.QueueFirst` to `MutationStrategy`. The changelog names it. Code
+   One exception to the first: a minor release may add a case to a sealed type, as 0.5.0 adds
+   `MutationStrategy.QueueFirst` to `MutationStrategy`. The changelog names it. Code
    already compiled runs as before; a `when` over the type that names every case and has no `else`
    needs a branch for the new one when you next compile it, so keep an `else` where you can.
 2. **The Swift API** of the `SupabaseOffline` and `SupabaseOfflineTesting` products.
@@ -121,7 +121,7 @@ different supabase-kt minor can fail at runtime even when your app compiles.
 
 | supabase-offline-kt | supabase-kt |
 | --- | --- |
-| Unreleased | 3.9.0 |
+| 0.5.0 | 3.9.0 |
 | 0.4.0 | 3.9.0 |
 | 0.3.0 | 3.6.0 |
 | 0.2.0 | 3.6.0 |
