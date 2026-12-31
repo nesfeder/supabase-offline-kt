@@ -110,6 +110,45 @@ class SyncStatusTest {
     }
 
     @Test
+    fun a_full_list_that_holds_the_queue_shows_until_an_entry_leaves_it() = runTest {
+        // Given — two refusals more than the list holds
+        val server = RecordingPostgrestServer(answer = { connectivityFailure() })
+        val client = newTestOfflineClient(supabase = server.supabaseClient())
+        val status = client.syncStatus
+        repeat(102) { index -> client.from(TABLE).insert(row(index)) }
+        val waiting = status.awaiting { it.pendingMutationCount == 102 }
+        server.answer = { postgrestError(HttpStatusCode.UnprocessableEntity) }
+
+        // When — the library's own pass or the app's finds no room
+        client.syncPendingMutations()
+        val held = status.awaiting { it.isHeldByFullList }
+
+        // Then — it shows, and as no failure
+        assertFalse(waiting.isHeldByFullList)
+        assertNull(held.lastSyncError)
+        val full = status.awaiting { it.rejectedMutationCount == 100 }
+        assertEquals(true to 2, full.isHeldByFullList to full.pendingMutationCount)
+
+        // When — an entry is dismissed while nothing can be sent
+        client.disableNetwork()
+        client.dismissRejectedMutation(client.rejectedMutationList().first().id)
+
+        // Then — there is room, though no pass has run
+        val roomy = status.awaiting { it.rejectedMutationCount == 99 }
+        assertFalse(roomy.isHeldByFullList)
+
+        // When — the next takes the room, and the last finds none again; then the data is cleared
+        client.enableNetwork()
+        client.syncPendingMutations()
+        status.awaiting { it.isHeldByFullList && it.pendingMutationCount == 1 }
+        client.clearLocalData()
+
+        // Then
+        status.awaiting { !it.isHeldByFullList && it.pendingMutationCount == 0 }
+        client.close()
+    }
+
+    @Test
     fun a_write_moving_between_the_queue_and_the_rejected_list_is_counted_once() = runTest {
         // Given — a write the server refuses for good every time it is sent, on the rejected list,
         // and a collector recording every status it is handed

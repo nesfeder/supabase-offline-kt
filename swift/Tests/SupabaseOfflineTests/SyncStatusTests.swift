@@ -108,6 +108,36 @@ struct SyncStatusTests {
         try await client.close()
     }
 
+    @Test func aFullListThatHoldsTheQueueShowsUntilThereIsRoom() async throws {
+        // Given one write more than the rejected list holds, all queued with no connection
+        let server = RecordingFakeServer { _ in .noConnection }
+        let client = SupabaseOfflineClient.inMemory(config: .init(autoSync: false), server: server.server)
+        for id in 1...101 {
+            _ = try await client.from("todos").insert(TodoRow(id: id, title: "Tea", done: false)).execute()
+        }
+        #expect(!client.syncStatus.value.isHeldByFullList)
+
+        // When the server refuses each for good
+        let refusal = #"{"code":"23514","message":"refused","details":null,"hint":null}"#
+        server.answer { _ in .json(refusal, status: 422) }
+        let report = try await client.syncPendingMutations()
+
+        // Then the last one waits, and the status says so without calling it a failure
+        #expect(report.stopReason.kind == .listFull)
+        #expect(await eventually { client.syncStatus.value.isHeldByFullList })
+        #expect(client.syncStatus.value.lastSyncError == nil)
+
+        // When an entry is dismissed
+        server.answer { _ in .status(201) }
+        let oldest = try #require(try await client.rejectedMutationList().first)
+        try await client.dismissRejectedMutation(id: oldest.id)
+
+        // Then it is sent
+        #expect(await eventually { client.syncStatus.value.pendingMutationCount == 0 })
+        #expect(await eventually { !client.syncStatus.value.isHeldByFullList })
+        try await client.close()
+    }
+
     @Test func theStatusSaysWhenItsCountsHaveBeenRead() async throws {
         // Given a client whose open is held, as a slow disk would hold it, so it has not opened its
         // database yet, and a reader of its status started before the open ends

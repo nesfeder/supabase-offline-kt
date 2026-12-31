@@ -108,6 +108,12 @@ From the samples: [OfflineTaskRepository.kt](https://github.com/nesfeder/supabas
 
 - **`QueueIfOffline`**, the default, saves the write to the queue, so it keeps its place among the
   user's writes in every table, and keeps it there until the server has accepted or refused it.
+- **`QueueFirst`** saves the write to the queue the same way and returns `Queued` as soon as the
+  device holds it, without waiting for the server; the library then sends it by itself. Use it
+  where a person waits for the call: a connection that says it is up and carries nothing holds a
+  `QueueIfOffline` write until the request times out. The call never reports the server's answer, so
+  a refusal is only on the [rejected list](failures.md#the-rejected-list), and an app that uses it
+  shows that list.
 - **`OnlineOnly`** sends the write now and throws when it cannot. It is never queued and never
   patched into the cache, so it can reach the server before writes still queued, to the same rows
   or to a parent row it depends on. Use it for a write that makes no sense later, such as deleting
@@ -125,9 +131,14 @@ whose `id` identifies it from then on, on the rejected list too. `isQueued` says
 | Nothing of the user waits ahead of it, the session is settled, and the server accepts it | `Applied`, and the cached lists are patched with the rows the server returned, or with the rows sent when it returned none |
 | Something of the user waits ahead of it, in any table, or the session is still restoring | `Queued`, and a pass is started to send it |
 | Network access is off (`disableNetwork()`) | `Queued`; nothing is sent until access is back on |
-| Sent at once, and it may not have run or may pass when sent again: no connection or no answer, an answer that says the request did not finish (a `408`, `429`, `502`, `503`, `504`, `520`, `522` or `524`), a `401` for a token PostgREST holds expired or cannot read (`PGRST301`, `PGRST303`), as when the device's clock runs behind the server's, an expired token that could not be refreshed, or PostgREST's schema cache not knowing the table or a column yet | `Queued`. A later pass sends it: when the network comes back, the session settles, another write is made or the app syncs. A replay keeps a write queued on each of these answers too ([What happens to each write](sync.md#what-happens-to-each-write)) |
+| Sent at once, and it may not have run or may pass when sent again: no connection or no answer, an answer that says the request did not finish (a `408`, `429`, `502`, `503`, `504`, `520`, `522` or `524`), a `401` for a token PostgREST holds expired or cannot read (`PGRST301`, `PGRST303`), as when the device's clock runs behind the server's, an expired token that could not be refreshed, a database that takes only reads for now (`25006`, as when its disk is full), or PostgREST's schema cache not knowing the table or a column yet | `Queued`. A later pass sends it: by itself after a short wait ([Waiting between passes](sync.md#waiting-between-passes)), or when the network comes back, the session settles, another write is made or the app syncs. A replay keeps a write queued on each of these answers too ([What happens to each write](sync.md#what-happens-to-each-write)) |
 | Sent at once, and the server answered anything else: a refusal, another `401`, or another `5xx`, such as a `500` from the database | The server's exception is thrown, as `supabase.from(…)` would, and the write leaves the queue; it never reaches the rejected list, which holds only refusals found on replay ([Failures and the rejected list](failures.md)) |
 | The caller is canceled while the write is on the wire | It stays queued, since the server may have it, and a pass sends it |
+| Sent at once, and something other than the server answered it, with a success or an error: a captive portal's sign-in page, a filter's block page ([how they are told apart](failures.md#answers-that-are-not-the-servers)) | `Queued`, as for no answer |
+| It touches the row of a write that was [set aside](failures.md#writes-set-aside), or names a row that one creates | `Queued`; a pass moves it to the rejected list with that write, to be retried with it |
+
+A `QueueFirst` write returns `Queued` in every one of these cases. One the queue cannot hold
+(below) is sent at once under either strategy, and that call waits for the server.
 
 A write sent at once goes out exactly as you built it. A `Queued` UPDATE or DELETE of one cached
 row of a table with a version column replays with a precondition instead: only while the server's
@@ -192,7 +203,9 @@ merges an upsert by its `onConflict` columns or the table's key (`id` unless con
 and is never inserted twice. A keyed INSERT (its rows carry the table's primary key) whose earlier
 send may have reached the server is replayed as an upsert that ignores duplicates, and
 `SyncReport.alreadyOnServerCount` counts such rows. An INSERT whose key the server makes is inserted
-twice when the answer to its first send was lost; it can show twice in a read of its table answered
+again by each send that follows one whose answer was lost, unless another unique column refuses it,
+so the library's timer leaves such a write alone and it goes later
+([Waiting between passes](sync.md#waiting-between-passes)); it can show twice in a read of its table answered
 while it is on the wire and, unless it asks for its rows back (`select()`), in that query's cached
 rows, across restarts, until they are fetched again; what a replay overwrites is on [Failures and
 the rejected list](failures.md#conflicts). An upsert is never checked for conflicts, even on a table

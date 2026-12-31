@@ -377,6 +377,44 @@ public func syncStatus(
     )
 }
 
+/// Where the client stands with the queue and the network, saying whether a full list holds the
+/// queue; every field but `isHeldByFullList`, which selects this overload, defaults to the state of
+/// a client that has done nothing yet and has counted its queue.
+///
+/// - Parameters:
+///   - network: Whether the client believes it can reach the network.
+///   - pendingMutationCount: The current user's queued writes.
+///   - rejectedMutationCount: The current user's rejected writes.
+///   - isSyncing: Whether a sync pass is sending.
+///   - lastSyncedAt: When the queue was last emptied by sending.
+///   - lastSyncError: Why the last pass stopped with writes still queued.
+///   - conflictedMutationCount: The current user's entries on the conflicted list.
+///   - isQueueCounted: Whether the counts have been read from the queue.
+///   - isHeldByFullList: Whether the queue waits because the rejected or the conflicted list is full.
+public func syncStatus(
+    network: NetworkStatus = .unknown,
+    pendingMutationCount: Int = 0,
+    rejectedMutationCount: Int = 0,
+    isSyncing: Bool = false,
+    lastSyncedAt: Date? = nil,
+    lastSyncError: OfflineError? = nil,
+    conflictedMutationCount: Int = 0,
+    isQueueCounted: Bool = true,
+    isHeldByFullList: Bool
+) -> SyncStatus {
+    SyncStatus(
+        network: network,
+        pendingMutationCount: pendingMutationCount,
+        rejectedMutationCount: rejectedMutationCount,
+        isSyncing: isSyncing,
+        lastSyncedAt: lastSyncedAt,
+        lastSyncError: lastSyncError,
+        conflictedMutationCount: conflictedMutationCount,
+        isQueueCounted: isQueueCounted,
+        isHeldByFullList: isHeldByFullList
+    )
+}
+
 /// A conflict a sync pass found, as `SupabaseOfflineClient.Config.conflictResolver` is asked about
 /// one, for a test of the app's own resolver.
 ///

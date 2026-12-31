@@ -348,7 +348,9 @@ internal class ReservedRowsDatabaseScenarios(
             val mutationDao = database.mutationDao()
             val store = newTestStore(queryCacheDao = queryCacheDao, mutationDao = mutationDao)
             val (rejectedRow, _) =
-                store.mutationQueue.rejectedList.rejectedRowWith(add = ON_DISK_REJECTION)
+                checkNotNull(
+                    store.mutationQueue.rejectedList.rejectedRowWith(add = ON_DISK_REJECTION)
+                )
 
             // When — a transaction that writes the rejection and deletes the write, then fails
             val failure = runCatching {

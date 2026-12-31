@@ -1072,7 +1072,8 @@ internal class CachingBucketApi(
                         "its options add an httpOverride, which is not kept on the device"
                     else -> null
                 },
-            send = { delegate.upload(path, data, options) },
+            waitsForStorage = mutationStrategy != MutationStrategy.QueueFirst,
+            send = { refusingPages { delegate.upload(path, data, options) } },
             sendDirectly = sendDirectly,
         )
     }
@@ -1234,7 +1235,7 @@ internal class CachingBucketApi(
     override suspend fun changePublicStatusTo(public: Boolean): Unit =
         operationGate.cancellableCall(backgroundScope) {
             networkAccess.ensureEnabled()
-            delegate.changePublicStatusTo(public)
+            refusingPages { delegate.changePublicStatusTo(public) }
         }
 
     // The CDN's copy, not the object: no copy on the device is stale after it
@@ -1242,7 +1243,7 @@ internal class CachingBucketApi(
         operationGate.cancellableCall(backgroundScope) {
             requireSendable(path)
             networkAccess.ensureEnabled()
-            delegate.purgeCache(path, options)
+            refusingPages { delegate.purgeCache(path, options) }
         }
 
     /**
@@ -1311,7 +1312,7 @@ internal class CachingBucketApi(
             networkAccess.ensureEnabled()
             val result =
                 try {
-                    write()
+                    refusingPages(write)
                 } catch (failure: Exception) {
                     if (failure is CancellationException || failure.mayHaveReachedTheServer())
                         withContext(NonCancellable) { uncertain() }
@@ -1336,14 +1337,8 @@ internal class CachingBucketApi(
      * Whether this failure, or a cause, says the object is gone: a [RestException] or a response
      * with a 404. supabase-kt's Storage throws a `StorageRestException` whose status is the one
      * Storage's error body names, which is 404 for a missing object even when the HTTP status line
-     * says 400.
+     * says 400. A web page with a 404 is not Storage's answer, and says nothing of the object.
      */
-    private fun Throwable.indicatesServerObjectMissing(): Boolean {
-        var current: Throwable? = this
-        while (current != null) {
-            if (current is RestException && current.statusCode == HTTP_NOT_FOUND) return true
-            current = current.cause
-        }
-        return httpStatusOrNull() == HTTP_NOT_FOUND
-    }
+    private fun Throwable.indicatesServerObjectMissing(): Boolean =
+        httpStatusOrNull() == HTTP_NOT_FOUND
 }

@@ -7,10 +7,15 @@ import io.github.jan.supabase.postgrest.exception.PostgrestRestException
 import io.github.jan.supabase.storage.StorageRestException
 import io.github.nesfeder.supabase.offline.NetworkDisabledException
 import io.github.nesfeder.supabase.offline.SyncFailedException
+import io.github.nesfeder.supabase.offline.UnrecognizedResponseException
+import io.github.nesfeder.supabase.offline.internal.postgrest.isJsonFamily
+import io.github.nesfeder.supabase.offline.internal.postgrest.isPage
+import io.github.nesfeder.supabase.offline.internal.postgrest.mediaTypeOrNull
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.network.sockets.SocketTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.ResponseException
+import io.ktor.client.statement.HttpResponse
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.fromHttpToGmtDate
@@ -24,22 +29,57 @@ import kotlinx.io.IOException
 /**
  * The HTTP status the server answered with, read from this throwable or a cause: a supabase-kt
  * [RestException] (PostgREST's and Storage's errors among them), a Ktor [ResponseException], or a
- * [SyncFailedException]; `null` when none is in the chain. The public `httpStatusOrNull` is this
- * one, so [isNetworkOrConnectivityFailure] never calls a failure the network's when the app is told
- * its status.
+ * [SyncFailedException]; `null` when none is in the chain, or the answer was not the server's
+ * ([isNotTheServers]). The public `httpStatusOrNull` is this one, so
+ * [isNetworkOrConnectivityFailure] never calls a failure the network's when the app is told its
+ * status.
  */
 internal fun Throwable.httpStatusOrNull(): Int? {
     var current: Throwable? = this
     while (current != null) {
         when (current) {
-            is RestException -> return current.statusCode
-            is ResponseException -> return current.response.status.value
+            is RestException ->
+                return current.statusCode.takeUnless { current.response.isNotTheServers() }
+            is ResponseException ->
+                return current.response.status.value.takeUnless {
+                    current.response.isNotTheServers()
+                }
             is SyncFailedException -> return current.httpStatus
         }
         current = current.cause
     }
     return null
 }
+
+/**
+ * Whether something on the way answered in the server's place, a captive portal, a content filter
+ * or a firewall: a web page with a status that is not a success, or a redirect or a proxy's sign-in
+ * (`407`) that is not JSON. PostgREST, Auth, Storage and the gateway in front of them refuse in
+ * JSON, in plain text or with no body, never with a page, and redirect no write. A page under one
+ * of [MAY_PASS_LATER_STATUSES] is left as the server's: a proxy's page for a server it could not
+ * reach, whose status and `Retry-After` say more, and which keeps a write queued as well. So is one
+ * under [THIS_REQUEST_STATUSES], whoever sends it.
+ */
+private fun HttpResponse.isNotTheServers(): Boolean {
+    if (status.value in MAY_PASS_LATER_STATUSES || status.value in THIS_REQUEST_STATUSES)
+        return false
+    val type = headers[HttpHeaders.ContentType]?.let(::mediaTypeOrNull)
+    if (status.value in HTTP_REDIRECTS || status.value == HTTP_PROXY_SIGN_IN)
+        return type?.isJsonFamily() != true
+    return type?.isPage() == true
+}
+
+/**
+ * The statuses about the size of this one request, its body (`413`) or its URL (`414`): the gateway
+ * in front of PostgREST answers them with a page, and the same request meets them every time.
+ */
+private val THIS_REQUEST_STATUSES: Set<Int> = setOf(413, 414)
+
+/** The status of a proxy that wants its own sign-in, which no server behind it sends. */
+private const val HTTP_PROXY_SIGN_IN = 407
+
+/** The statuses of a redirect: the `3xx` but `304`, which answers a request about a cached copy. */
+private val HTTP_REDIRECTS: Set<Int> = (300..399).toSet() - 304
 
 /** The PostgREST error code carried by this throwable or a cause, or `null`. */
 internal fun Throwable.postgrestCodeOrNull(): String? {
@@ -61,11 +101,11 @@ internal fun Throwable.postgrestCodeOrNull(): String? {
 internal val MAY_PASS_LATER_STATUSES: Set<Int> = setOf(408, 429, 502, 503, 504, 520, 522, 524)
 
 /**
- * PostgREST's `503` codes for a request it answered without reaching the database (PGRST000) or
- * before its schema cache loaded (PGRST002). Not PGRST001: the database connection broke during the
- * request, which may have committed.
+ * PostgREST's codes for a request it answered without reaching the database (PGRST000), before its
+ * schema cache loaded (PGRST002), or after no pooled connection came free in time (PGRST003). Not
+ * PGRST001: the database connection broke during the request, which may have committed.
  */
-internal val POSTGREST_DID_NOT_RUN_CODES: Set<String> = setOf("PGRST000", "PGRST002")
+private val POSTGREST_DID_NOT_RUN_CODES: Set<String> = setOf("PGRST000", "PGRST002", "PGRST003")
 
 /**
  * PostgREST's codes for a table (PGRST205) or column (PGRST204) its schema cache does not know: the
@@ -80,29 +120,94 @@ internal val SCHEMA_CACHE_MISS_CODES: Set<String> = setOf("PGRST204", "PGRST205"
  * clock runs behind the server's sends a token the server holds expired; a later send carries a
  * refreshed one.
  */
-internal val REFUSED_TOKEN_CODES: Set<String> = setOf("PGRST301", "PGRST303")
+private val REFUSED_TOKEN_CODES: Set<String> = setOf("PGRST301", "PGRST303")
+
+/**
+ * The SQLSTATE of a write to a database that takes only reads (`read_only_sql_transaction`), as
+ * Supabase makes one whose disk is full. PostgREST answers it `405`, for every write of everyone,
+ * and takes them again once there is room.
+ */
+private const val READ_ONLY_DATABASE_SQLSTATE = "25006"
 
 /**
  * Whether this failure is an answer after which the same write may pass when sent again: a status
- * in [MAY_PASS_LATER_STATUSES], or a `401` whose PostgREST code is in [REFUSED_TOKEN_CODES]. A
- * replay keeps a write queued on each of them, since [isPermanentMutationFailure] is `false` for
- * each; a write sent at once stays queued on one instead of being thrown.
+ * in [MAY_PASS_LATER_STATUSES], a `401` whose PostgREST code is in [REFUSED_TOKEN_CODES], or a
+ * database that takes only reads for now ([READ_ONLY_DATABASE_SQLSTATE]). A replay keeps a write
+ * queued on each of them, since [isPermanentMutationFailure] is `false` for each; a write sent at
+ * once stays queued on one instead of being thrown.
  */
 internal fun Throwable.mayPassWhenSentAgain(): Boolean {
     val status = httpStatusOrNull() ?: return false
     if (status in MAY_PASS_LATER_STATUSES) return true
-    return status == HTTP_UNAUTHORIZED && postgrestCodeOrNull() in REFUSED_TOKEN_CODES
+    val code = postgrestCodeOrNull()
+    return code == READ_ONLY_DATABASE_SQLSTATE ||
+        status == HTTP_UNAUTHORIZED && code in REFUSED_TOKEN_CODES
+}
+
+/**
+ * Whether this answer says the write did not run: a `429`, whoever sent it, since it turned the
+ * request away; a token refused before anything ran ([REFUSED_TOKEN_CODES]); a request PostgREST
+ * never gave the database ([POSTGREST_DID_NOT_RUN_CODES], [SCHEMA_CACHE_MISS_CODES]); and a
+ * statement the database refused, as one that takes only reads ([READ_ONLY_DATABASE_SQLSTATE]), or
+ * failed, which undoes it ([isWritesOwnFault]).
+ */
+internal fun Throwable.saysWriteDidNotRun(): Boolean {
+    val status = httpStatusOrNull()
+    val code = postgrestCodeOrNull()
+    return status == HTTP_TOO_MANY_REQUESTS ||
+        status == HTTP_UNAUTHORIZED && code in REFUSED_TOKEN_CODES ||
+        code == READ_ONLY_DATABASE_SQLSTATE ||
+        code in POSTGREST_DID_NOT_RUN_CODES ||
+        code in SCHEMA_CACHE_MISS_CODES ||
+        isWritesOwnFault()
 }
 
 private const val HTTP_UNAUTHORIZED = 401
 
+private const val HTTP_TOO_MANY_REQUESTS = 429
+
+/**
+ * The SQLSTATE classes that name the server's state rather than the statement: the connection, an
+ * invalid transaction, a rollback another transaction caused, resources, an object not ready, the
+ * operator (a statement timeout among them) and the system. A database gone read-only never gets
+ * here: PostgREST answers it `405` ([READ_ONLY_DATABASE_SQLSTATE]).
+ */
+private val SERVER_STATE_SQLSTATE_CLASSES: Set<String> =
+    setOf("08", "25", "40", "53", "55", "57", "58")
+
+/** SQLSTATEs for damaged data and indexes, which no write is at fault for. */
+private val DAMAGED_DATA_SQLSTATES: Set<String> = setOf("XX001", "XX002")
+
+/** The length of a SQLSTATE; PostgREST's own codes (`PGRST…`) are longer. */
+private const val SQLSTATE_LENGTH = 5
+
+/**
+ * Whether the database itself failed this write for what it is, in an answer that otherwise keeps
+ * it queued: a `5xx`, or a `401` for a role that may not write, whose PostgREST error carries a
+ * SQLSTATE that does not name the server's state. A gateway's page carries none, and a status in
+ * [MAY_PASS_LATER_STATUSES] is never the write's fault.
+ */
+internal fun Throwable.isWritesOwnFault(): Boolean {
+    val status = httpStatusOrNull() ?: return false
+    if (status in MAY_PASS_LATER_STATUSES) return false
+    if (status !in HTTP_SERVER_ERRORS && status != HTTP_UNAUTHORIZED) return false
+    val code = postgrestCodeOrNull() ?: return false
+    if (code.length != SQLSTATE_LENGTH) return false
+    return code.take(2) !in SERVER_STATE_SQLSTATE_CLASSES && code !in DAMAGED_DATA_SQLSTATES
+}
+
+/** The statuses of a failure on the server's side: the `5xx`. */
+private val HTTP_SERVER_ERRORS: IntRange = 500..599
+
 /**
  * Returns `true` if this throwable's status marks a **permanent** mutation failure – i.e. one that
  * will not succeed when retried. The replayer asks only after ruling out PostgREST's schema-cache
- * misses (`PGRST204`, `PGRST205`): 4xx answers that pass once the cache reloads.
+ * misses (`PGRST204`, `PGRST205`): 4xx answers that pass once the cache reloads. A database that
+ * takes only reads for now is not one ([READ_ONLY_DATABASE_SQLSTATE]).
  */
 internal fun Throwable.isPermanentMutationFailure(): Boolean {
     val status = httpStatusOrNull() ?: return false
+    if (postgrestCodeOrNull() == READ_ONLY_DATABASE_SQLSTATE) return false
     return status.isPermanentMutationFailureStatus()
 }
 
@@ -134,9 +239,10 @@ internal fun Int.isPermanentMutationFailureStatus(): Boolean {
 }
 
 /**
- * Whether this failure is the network's rather than the server's: a timeout, an [IOException] or a
- * [NetworkDisabledException], here or in a cause. A cancellation, or anything carrying an HTTP
- * status, never is. Read fallback, write queueing and replay all decide on it.
+ * Whether this failure is the network's rather than the server's: a timeout, an [IOException], a
+ * [NetworkDisabledException], an [UnrecognizedResponseException] or an error answer that is not the
+ * server's ([isNotTheServers]), here or in a cause. A cancellation, or anything carrying a status
+ * of the server's, never is. Read fallback, write queueing and replay all decide on it.
  */
 internal fun Throwable.isNetworkOrConnectivityFailure(): Boolean {
     // Cancellation is never treated as a network error.
@@ -151,6 +257,10 @@ internal fun Throwable.isNetworkOrConnectivityFailure(): Boolean {
             is CancellationException -> return false
             // The app turned network access off: offline, as far as reads and writes go
             is NetworkDisabledException -> return true
+            // Something on the way answered in the server's place: the server was not reached
+            is UnrecognizedResponseException -> return true
+            is RestException -> return current.response.isNotTheServers()
+            is ResponseException -> return current.response.isNotTheServers()
             is SyncFailedException -> return current.isConnectivityFailure
             is HttpRequestTimeoutException -> return true
             is ConnectTimeoutException -> return true
@@ -212,14 +322,19 @@ private fun retryAfterValueOrNull(value: String, now: () -> Long): Duration? {
  * [StorageRestException] for every error answer, and its status is the one Storage's error body
  * names, not the HTTP status line: hosted Storage may answer a refusal with a `400` and its own
  * status in the body, and the body's is the one that says what happened. An answer whose body is
- * not Storage's error (a gateway's page, say) carries the HTTP status instead.
+ * not Storage's error carries the HTTP status instead, and one that is not the server's at all
+ * ([isNotTheServers]) carries none.
  */
 internal fun Throwable.storageStatusOrNull(): Int? {
     var current: Throwable? = this
     while (current != null) {
         when (current) {
-            is RestException -> return current.statusCode
-            is ResponseException -> return current.response.status.value
+            is RestException ->
+                return current.statusCode.takeUnless { current.response.isNotTheServers() }
+            is ResponseException ->
+                return current.response.status.value.takeUnless {
+                    current.response.isNotTheServers()
+                }
         }
         current = current.cause
     }

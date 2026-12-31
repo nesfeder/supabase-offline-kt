@@ -33,7 +33,6 @@ import io.github.nesfeder.supabase.offline.internal.logging.EngineLogLevel
 import io.github.nesfeder.supabase.offline.internal.logging.EngineLogger
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.MutationQueue
 import io.github.nesfeder.supabase.offline.internal.network.NetworkAccess
-import io.ktor.http.BadContentTypeFormatException
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
@@ -150,11 +149,7 @@ private fun isRowListResponse(response: PostgrestResult): Boolean {
 
 /** Whether [contentType] names JSON, whatever its parameters; a malformed value does not. */
 private fun isJsonMediaType(contentType: String): Boolean =
-    try {
-        ContentType.parse(contentType).match(ContentType.Application.Json)
-    } catch (_: BadContentTypeFormatException) {
-        false
-    }
+    mediaTypeOrNull(contentType)?.match(ContentType.Application.Json) == true
 
 /**
  * A single-object [response] as the list read of the same query is answered, one row long: `null`
@@ -177,13 +172,7 @@ private fun oneRowListOf(response: PostgrestResult): String? {
 
 /** Whether [contentType] is `application/json` or a `+json` type; a malformed value is not. */
 private fun isJsonFamilyMediaType(contentType: String): Boolean =
-    try {
-        val type = ContentType.parse(contentType)
-        type.contentType == ContentType.Application.TYPE &&
-            (type.contentSubtype == "json" || type.contentSubtype.endsWith("+json"))
-    } catch (_: BadContentTypeFormatException) {
-        false
-    }
+    mediaTypeOrNull(contentType)?.isJsonFamily() == true
 
 /**
  * The one row of a cached [payload], as the JSON object `single()` answers with; `null` when the

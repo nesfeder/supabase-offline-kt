@@ -84,7 +84,10 @@ A sync sends the user's writes one at a time, in order. A failure that may pass 
 ``SyncReport/stopReason`` and ``SyncStatus/lastSyncError`` say why. A write the server refuses for
 good moves to the rejected
 list, ``SupabaseOfflineClient/rejectedMutations()``, and the sync goes on. The list is kept across
-launches until the app dismisses or retries each entry, and holds the newest 100.
+launches until the app dismisses or retries each entry. It holds at most 100 of each user and drops
+none: while it is full the user's next refused write stays queued, with those behind it, and
+``SyncStatus/isHeldByFullList`` is `true`. So an app that never dismisses one stops sending at the
+hundredth.
 
 The network is a hint, never a gate: the client watches the system's path monitor, or your own
 ``SupabaseOfflineClient/Config/networkAvailability``, to decide when to try by itself, and still

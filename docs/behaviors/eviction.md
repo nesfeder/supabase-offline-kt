@@ -22,8 +22,8 @@ From the samples: [SampleSupabaseClient.kt](https://github.com/nesfeder/supabase
 
 The bound counts the length of the cached responses, the JSON text PostgREST sent, summed over
 every cached list. It does not count the database file, nor the queue, the rejected list or the
-library's own records, which eviction never touches (the rejected list keeps its newest 100
-entries). The library keeps a running count of that length. It reads the cached lists once, in the
+library's own records, which eviction never touches (the rejected list holds at most 100
+entries, and drops none). The library keeps a running count of that length. It reads the cached lists once, in the
 background after the first response of a process is written, and moves the count by each response
 written, less the list it replaced, and each list deleted since. A response is returned to its
 reader before any of this runs. When the count passes the bound, a pass runs in the background: it

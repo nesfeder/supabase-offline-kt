@@ -21,13 +21,14 @@ public abstract class SyncStopReason internal constructor() {
     /**
      * The call went through every write it found queued: each was sent, refused, parked on the
      * conflicted list or dropped for the server's row. [SyncReport.remainingCount] counts only the
-     * writes queued while it ran.
+     * writes queued after its last look at the queue.
      */
     public data object Completed : SyncStopReason()
 
     /**
-     * A write could not reach the server, or got no answer in time, so the call stopped there. It
-     * and the writes after it stay queued, and a later pass sends them once the network is back.
+     * A write could not reach the server, got no answer in time, or was answered by something else
+     * with a success, such as a captive portal's page, so the call stopped there. It and the writes
+     * after it stay queued, and a later pass sends them once the network is back.
      */
     public data object NetworkUnavailable : SyncStopReason()
 
@@ -90,4 +91,12 @@ public abstract class SyncStopReason internal constructor() {
      * that, and the writes the clear removed are gone.
      */
     public data object LocalDataCleared : SyncStopReason()
+
+    /**
+     * A write has to go to the rejected or the conflicted list, and that list has no room for it,
+     * so the call stopped there: the lists drop nothing to make room. The write and those after it
+     * stay queued, and are sent once the app dismisses, retries or resolves an entry
+     * ([Offline.dismissRejectedMutation], [Offline.resolveConflictedMutation]).
+     */
+    public data object ListFull : SyncStopReason()
 }

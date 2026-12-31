@@ -55,6 +55,8 @@ internal class ReplayPass(
     private val attempts: ReplayAttempts,
     /** Replays the guarded writes. */
     private val guardedReplay: GuardedReplay,
+    /** Whether a write that keeps failing by its own fault is set aside. */
+    private val setsAsideFailingWrites: Boolean,
     private val engineLogger: EngineLogger,
 ) {
 
@@ -73,8 +75,16 @@ internal class ReplayPass(
     /**
      * One pass, as [MutationQueueReplayer.sync] describes it, without telling its listener: the
      * replayer does.
+     *
+     * @param sendFailed Told of the failure that stops the pass, while its write is still held.
+     * @param isTimed See [MutationQueueReplayer.sync].
      */
-    suspend fun run(table: String?, schema: String): SyncReport {
+    suspend fun run(
+        table: String?,
+        schema: String,
+        sendFailed: (Throwable) -> Unit = {},
+        isTimed: Boolean = false,
+    ): SyncReport {
         if (networkAccess.isDisabled) {
             val remaining = remainingFor(currentIdentity(), table)
             return SyncReport(0, emptyList(), remaining, SyncStop.NetworkDisabled)
@@ -95,7 +105,9 @@ internal class ReplayPass(
         return coroutineScope {
             // Listed before it starts: a pass that holds a write is one a caller can wait out
             val pass =
-                async(start = CoroutineStart.LAZY) { runPass(table, schema, generation, progress) }
+                async(start = CoroutineStart.LAZY) {
+                    runPass(table, schema, generation, progress, sendFailed, isTimed)
+                }
             activePasses.update { passes -> passes + pass }
             try {
                 pass.await()
@@ -113,12 +125,12 @@ internal class ReplayPass(
                         "A replay pass was canceled by something other than a clear " +
                             "(${cancellation::class.simpleName}); the queued writes stay queued"
                     }
+                    val failure =
+                        IllegalStateException("The replay pass was canceled", cancellation)
+                    sendFailed(failure)
                     progress.report(
                         remainingCount = remainingHeld(currentIdentity(), table),
-                        stop =
-                            SyncStop.TransientFailure(
-                                IllegalStateException("The replay pass was canceled", cancellation)
-                            ),
+                        stop = SyncStop.TransientFailure(failure),
                     )
                 }
             } finally {
@@ -150,6 +162,9 @@ internal class ReplayPass(
 
         data object Skip : Claim
 
+        /** It left the queue for the rejected list, to wait there for a set-aside write. */
+        data class SetAside(val entry: StoredRejection) : Claim
+
         data class Stop(val stop: SyncStop?) : Claim
     }
 
@@ -157,9 +172,12 @@ internal class ReplayPass(
      * Claims [candidate], the next of [identity]'s mutations as the pass loaded them, or says why
      * the pass ends. Nothing earlier may still be in flight, so order holds across concurrent
      * senders; and a pass for one [table] stops at a write that has an earlier one of [identity]
-     * still queued, in another table, so it never overtakes it. Caller holds [sendLock].
+     * still queued, in another table, so it never overtakes it. One that waits for a set-aside
+     * write joins it on the rejected list instead. Caller holds [sendLock].
      *
      * @param pass The pass claiming it, recorded in [inFlight] as its sender.
+     * @param isTimed Whether the library's timer alone asked for the pass, which then stops at a
+     *   write that may add its rows again.
      */
     private suspend fun claim(
         candidate: MutationRow,
@@ -167,6 +185,7 @@ internal class ReplayPass(
         identity: QueueIdentity,
         generation: Long,
         pass: Job,
+        isTimed: Boolean,
     ): Claim {
         if (clearGeneration.value != generation) return Claim.Stop(SyncStop.LocalDataCleared)
         if (networkAccess.isDisabled) return Claim.Stop(SyncStop.NetworkDisabled)
@@ -181,8 +200,24 @@ internal class ReplayPass(
                 mutationQueue.hasEarlierPendingMutation(candidate.id, identity.storedValue)
         )
             return Claim.Stop(SyncStop.HeldBehindOtherTables(candidate.id))
+        when (val join = mutationQueue.joinSetAside(candidate.id)) {
+            SetAsideJoin.NotWaiting -> Unit
+            is SetAsideJoin.Joined -> return Claim.SetAside(join.entry)
+            SetAsideJoin.NoRoom -> return Claim.Stop(listFull(candidate))
+        }
+        if (isTimed && mutationQueue.mayAddRowsAgain(current))
+            return Claim.Stop(SyncStop.MayAddRowsAgain)
         inFlight.update { sending -> sending + (candidate.id to pass) }
         return Claim.Send(current)
+    }
+
+    /** The end of a pass at [mutation], which a full list has no room for; said once a pass. */
+    private fun listFull(mutation: MutationRow): SyncStop {
+        engineLogger.warning {
+            "The list of writes to review is full; keeping ${mutation.operation} on " +
+                "${mutation.table} queued, and the writes behind it"
+        }
+        return SyncStop.ListFull
     }
 
     /**
@@ -216,16 +251,19 @@ internal class ReplayPass(
     }
 
     /**
-     * One pass, counting into [progress]. Reads the identity's queue once, then re-checks each
-     * mutation as it claims it. Canceled, it stops between mutations: a request already sent
-     * finishes and its answer is recorded, since a write the server applied but the queue kept
-     * would be sent again.
+     * One pass, counting into [progress]. Reads the identity's queue, re-checks each mutation as it
+     * claims it, and at the end reads what was queued meanwhile, until nothing was: a write made
+     * while an earlier one was on the wire found it in flight, and nothing else may ask for it.
+     * Canceled, it stops between mutations: a request already sent finishes and its answer is
+     * recorded, since a write the server applied but the queue kept would be sent again.
      */
     private suspend fun runPass(
         table: String?,
         schema: String,
         generation: Long,
         progress: PassProgress,
+        sendFailed: (Throwable) -> Unit,
+        isTimed: Boolean,
     ): SyncReport {
         val pass = currentCoroutineContext().job
         val identity = currentIdentity()
@@ -233,7 +271,8 @@ internal class ReplayPass(
             engineLogger.warning { "The session's identity cannot be told; not replaying" }
             return SyncReport(0, emptyList(), remainingFor(null, table), SyncStop.IdentityUnknown)
         }
-        val queue = sendLock.withLock {
+        val queue = ArrayDeque<MutationRow>()
+        queue += sendLock.withLock {
             if (clearGeneration.value != generation)
                 return SyncReport(0, emptyList(), 0, SyncStop.LocalDataCleared)
             mutationQueue.retireUnneededSyncedMutations()
@@ -252,13 +291,17 @@ internal class ReplayPass(
         val tableApis = mutableMapOf<String, RemoteTable>()
         val syncedTables = mutableSetOf<String>()
         var stop: SyncStop? = null
+        var lastTaken = 0L
 
-        for (candidate in queue) {
+        while (true) {
             pass.ensureActive()
+            if (queue.isEmpty()) queue += queuedAfter(lastTaken, identity, table)
+            val candidate = queue.removeFirstOrNull() ?: break
+            lastTaken = candidate.id
             val mutation =
                 when (
                     val claim = sendLock.withLock {
-                        claim(candidate, table, identity, generation, pass)
+                        claim(candidate, table, identity, generation, pass, isTimed)
                     }
                 ) {
                     is Claim.Stop -> {
@@ -266,6 +309,10 @@ internal class ReplayPass(
                         break
                     }
                     Claim.Skip -> continue
+                    is Claim.SetAside -> {
+                        progress.rejected += claim.entry
+                        continue
+                    }
                     is Claim.Send -> claim.mutation
                 }
             // The in-flight mark is released with the outcome recorded, so no other sender can
@@ -297,9 +344,7 @@ internal class ReplayPass(
                                 ReplayOutcome.Stopped(localFailure)
                             }
                         sendLock.withLock {
-                            inFlight.update { sending -> sending - mutation.id }
-                            released = true
-                            outcome to
+                            val recorded =
                                 if (clearGeneration.value != generation) SyncStop.LocalDataCleared
                                 else
                                     recordOutcome(
@@ -309,6 +354,10 @@ internal class ReplayPass(
                                         syncedTables,
                                         progress.conflicted,
                                     )
+                            recorded?.failureOrNull()?.let(sendFailed)
+                            inFlight.update { sending -> sending - mutation.id }
+                            released = true
+                            outcome to recorded
                         }
                     }
                 } finally {
@@ -346,6 +395,21 @@ internal class ReplayPass(
     }
 
     /**
+     * [identity]'s mutations queued after [lastTaken], the last a pass took. Read under [sendLock],
+     * with nothing of the pass's in flight: a write queued later than this gets a pass that finds
+     * the way free.
+     */
+    private suspend fun queuedAfter(
+        lastTaken: Long,
+        identity: QueueIdentity,
+        table: String?,
+    ): List<MutationRow> = sendLock.withLock {
+        mutationQueue.pendingMutationsOf(identity.storedValue, table).filter { row ->
+            row.id > lastTaken
+        }
+    }
+
+    /**
      * Records the [outcome] of replaying [mutation]. Caller holds [sendLock].
      *
      * @return Why the pass stops here, or `null` to go on.
@@ -369,12 +433,13 @@ internal class ReplayPass(
             }
 
             is ReplayOutcome.Synced -> {
-                sendState.forgetSchemaCacheMisses(mutation.id)
+                sendState.forgetCountedFailures(mutation.id)
                 mutationQueue.recordReplayed(
                     id = mutation.id,
                     table = mutation.table,
                     returnedRows = outcome.returnedRows,
                     owner = mutation.owner,
+                    takesVersion = !outcome.hidesOtherChanges,
                 )
                 syncedTables += mutation.table
                 engineLogger.debug { "Synced ${mutation.operation} mutation for ${mutation.table}" }
@@ -382,7 +447,7 @@ internal class ReplayPass(
             }
 
             ReplayOutcome.KeptServer -> {
-                sendState.forgetSchemaCacheMisses(mutation.id)
+                sendState.forgetCountedFailures(mutation.id)
                 mutationQueue.dropKeptServerMutation(mutation.id)
                 engineLogger.info {
                     "Dropped a queued ${mutation.operation} on ${mutation.table}: the server's row stands"
@@ -392,9 +457,10 @@ internal class ReplayPass(
 
             is ReplayOutcome.Conflicted ->
                 try {
-                    sendState.forgetSchemaCacheMisses(mutation.id)
-                    conflicted += mutationQueue.parkConflictedMutation(mutation, outcome.parked)
-                    null
+                    sendState.forgetCountedFailures(mutation.id)
+                    val parked = mutationQueue.parkConflictedMutation(mutation, outcome.parked)
+                    parked?.let { entry -> conflicted += entry }
+                    if (parked == null) listFull(mutation) else null
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (unrecorded: Exception) {
@@ -408,9 +474,10 @@ internal class ReplayPass(
 
             is ReplayOutcome.Rejected ->
                 try {
-                    rejected +=
+                    val refused =
                         mutationQueue.rejectMutation(mutation, outcome.message, outcome.serverError)
-                    null
+                    refused?.let { entry -> rejected += entry }
+                    if (refused == null) listFull(mutation) else null
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (unrecorded: Exception) {
@@ -424,7 +491,7 @@ internal class ReplayPass(
 
             is ReplayOutcome.SchemaCacheMiss ->
                 if (sendState.schemaCacheMissReachesBound(mutation.id)) {
-                    sendState.forgetSchemaCacheMisses(mutation.id)
+                    sendState.forgetCountedFailures(mutation.id)
                     val serverError = serverErrorOf(outcome.cause)
                     recordOutcome(
                         mutation,
@@ -440,9 +507,62 @@ internal class ReplayPass(
                     SyncStop.TransientFailure(outcome.cause)
                 }
 
+            is ReplayOutcome.OwnFault ->
+                if (
+                    setsAsideFailingWrites &&
+                        sendState.ownFaultReachesBound(mutation.id) &&
+                        setAside(mutation, outcome.cause, rejected)
+                )
+                    null
+                else SyncStop.TransientFailure(outcome.cause)
+
             is ReplayOutcome.Held -> SyncStop.HeldBehindEarlierMutations(mutation.id, outcome.cause)
             is ReplayOutcome.Stopped -> SyncStop.TransientFailure(outcome.cause)
             ReplayOutcome.SessionChanged -> SyncStop.SessionChanged
+        }
+
+    /**
+     * Moves [mutation], which [cause] keeps failing, to the rejected list with the writes that wait
+     * for it, adding them to [rejected]. Caller holds [sendLock], so none of them is on the wire.
+     *
+     * @return whether they moved; `false` leaves every one of them queued.
+     */
+    private suspend fun setAside(
+        mutation: MutationRow,
+        cause: Exception,
+        rejected: MutableList<StoredRejection>,
+    ): Boolean =
+        try {
+            val serverError = serverErrorOf(cause)
+            val entries =
+                mutationQueue.setAsideMutation(
+                    mutation,
+                    message = serverError?.message ?: OWN_FAULT_REASON,
+                    serverError = serverError,
+                    primaryKeys = primaryKeys,
+                )
+            if (entries == null) {
+                engineLogger.warning {
+                    "The rejected list has no room for a failing ${mutation.operation} on " +
+                        "${mutation.table} and the writes that wait for it; keeping them queued"
+                }
+            } else {
+                entries.forEach { entry -> sendState.forgetCountedFailures(entry.id) }
+                rejected += entries
+                engineLogger.warning {
+                    "Set aside a failing ${mutation.operation} on ${mutation.table} with " +
+                        "${entries.size - 1} later writes that wait for it"
+                }
+            }
+            entries != null
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (unrecorded: Exception) {
+            engineLogger.error {
+                "Could not set aside a failing ${mutation.operation} on ${mutation.table}; " +
+                    "keeping it queued (${unrecorded::class.simpleName})"
+            }
+            false
         }
 
     /**
@@ -519,6 +639,9 @@ internal class ReplayPass(
     }
 
     private companion object {
+        /** Why a write is set aside, when the server's answer carries no message. */
+        const val OWN_FAULT_REASON = "The server keeps failing this write"
+
         /** Why a write is rejected at the bound, when the server's answer carries no message. */
         const val SCHEMA_CACHE_MISS_REASON =
             "The server's schema does not have the table or a column this write needs"
@@ -535,11 +658,15 @@ internal sealed interface ReplayOutcome {
      * @property returnedRows the rows the server returned, which later guarded writes to them take
      *   as their base.
      * @property conflictResolved whether its row had moved and the conflict policy settled it.
+     * @property hidesOtherChanges whether it was a set-aside write whose row had moved on columns
+     *   it does not set: a later write that took the returned version as its base would no longer
+     *   see that move.
      */
     data class Synced(
         val rowsWereOnServer: Boolean,
         val returnedRows: List<JsonObject> = emptyList(),
         val conflictResolved: Boolean = false,
+        val hidesOtherChanges: Boolean = false,
     ) : ReplayOutcome
 
     /** Its row moved or went, and the conflict policy let the server's row stand: dropped. */
@@ -557,6 +684,9 @@ internal sealed interface ReplayOutcome {
 
     /** PostgREST's schema cache did not know the table or a column; the write did not run. */
     data class SchemaCacheMiss(val cause: Exception) : ReplayOutcome
+
+    /** The database failed it for what it is, and will most likely fail it again. */
+    data class OwnFault(val cause: Exception) : ReplayOutcome
 
     data class Stopped(val cause: Throwable) : ReplayOutcome
 }

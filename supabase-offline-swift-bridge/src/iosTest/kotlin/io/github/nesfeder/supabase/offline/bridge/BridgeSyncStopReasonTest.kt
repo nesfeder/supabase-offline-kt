@@ -38,6 +38,7 @@ class BridgeSyncStopReasonTest {
                 SyncStopReason.NetworkDisabled,
                 SyncStopReason.HeldBehindOtherTables,
                 SyncStopReason.LocalDataCleared,
+                SyncStopReason.ListFull,
             )
 
         // When

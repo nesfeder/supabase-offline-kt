@@ -146,6 +146,7 @@ internal fun StoredRejection.toRejectedMutation(
         message = message,
         rejectedAt = Instant.fromEpochMilliseconds(rejectedAtMs),
         bodyOmittedChars = bodyOmittedChars,
+        setAsideWith = setAsideWith,
     )
 }
 

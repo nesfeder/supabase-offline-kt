@@ -5,12 +5,14 @@ package io.github.nesfeder.supabase.offline.internal.db
 import io.github.nesfeder.supabase.offline.MutationOperation
 import io.github.nesfeder.supabase.offline.internal.cache.LastSyncedAt
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.EnqueueOutcome
-import io.github.nesfeder.supabase.offline.internal.mutationqueue.MAX_REJECTED_MUTATIONS
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.QueueIdentity
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.StoredConflict
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.StoredRejection
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.StoredServerError
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.VersionColumns
+import io.github.nesfeder.supabase.offline.internal.mutationqueue.ownFaults
+import io.github.nesfeder.supabase.offline.internal.mutationqueue.schemaMisses
+import io.github.nesfeder.supabase.offline.internal.mutationqueue.tallyAfterSetAside
 import io.github.nesfeder.supabase.offline.internal.postgrest.FilterDescriptor
 import io.github.nesfeder.supabase.offline.internal.postgrest.QueryShape
 import io.github.nesfeder.supabase.offline.internal.storage.PinnedFileRecords
@@ -362,7 +364,8 @@ class PersistedNamesTest {
 
         // When
         store.mutationQueue.holdingQueueLock {
-            val (row, list) = store.mutationQueue.conflictedList.conflictedRowWith(add = entry)
+            val (row, list) =
+                checkNotNull(store.mutationQueue.conflictedList.conflictedRowWith(add = entry))
             queryCacheDao.upsert(row)
             store.mutationQueue.conflictedList.conflictWritten(list)
         }
@@ -415,27 +418,53 @@ class PersistedNamesTest {
     }
 
     @Test
-    fun the_count_of_dropped_rejections_is_written_under_this_key() = runTest {
-        // Given / When — one more rejection than the list keeps
-        repeat(MAX_REJECTED_MUTATIONS + 1) { index ->
-            store.addRejection(
-                StoredRejection(
-                    id = index + 1L,
-                    table = "t",
-                    operation = "INSERT",
-                    bodyJson = "[]",
-                    createdAtMs = 0,
-                    rejectedAtMs = 0,
-                    message = "m",
-                )
+    fun the_count_of_dropped_rejections_is_kept_under_this_key() = runTest {
+        // Given — a list a version that dropped entries wrote
+        queryCacheDao.upsert(
+            CachedQueryRow(
+                table = RESERVED_TABLE_NAME,
+                cacheKey = REJECTED_MUTATIONS_CACHE_KEY,
+                payload = """{"version":1,"entries":[],"droppedCount":1}""",
+                updatedAt = NOW,
             )
-        }
+        )
+
+        // When
+        store.addRejection(
+            StoredRejection(
+                id = 1,
+                table = "t",
+                operation = "INSERT",
+                bodyJson = "[]",
+                createdAtMs = 0,
+                rejectedAtMs = 0,
+                message = "m",
+            )
+        )
 
         // Then
         val payload =
             assertNotNull(queryCacheDao.getRow(RESERVED_TABLE_NAME, REJECTED_MUTATIONS_CACHE_KEY))
                 .payload
         assertTrue(payload.endsWith("""],"droppedCount":1}"""), payload.takeLast(40))
+    }
+
+    @Test
+    fun what_earlier_replays_left_on_a_write_is_stored_as_this_number() = runTest {
+        // Given
+        val queue = store.mutationQueue
+        queue.enqueueOwnedBy(null) { enqueueDelete(table = "todos", filter = null) }
+        val id = queue.allPendingMutations().single().id
+
+        // When — two schema-cache misses and three failures of its own
+        repeat(2) { queue.recordSchemaCacheMiss(id) }
+        repeat(3) { queue.recordOwnFault(id) }
+
+        // Then
+        val row = queue.allPendingMutations().single()
+        assertEquals(3_002, row.schemaCacheMisses)
+        assertEquals(listOf(2, 3), listOf(row.schemaMisses, row.ownFaults))
+        assertEquals(1_004_000, tallyAfterSetAside(ownFaults = 4))
     }
 
     @Test

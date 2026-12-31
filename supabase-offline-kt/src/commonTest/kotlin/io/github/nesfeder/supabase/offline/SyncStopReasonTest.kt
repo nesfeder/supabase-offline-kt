@@ -86,6 +86,23 @@ class SyncStopReasonTest {
     }
 
     @Test
+    fun a_sync_that_finds_the_rejected_list_full_stops_there_and_is_no_failure() = runTest {
+        // Given — one refusal more than the list holds
+        val client = newClient()
+        (1..101).forEach { id -> client.from(TABLE).insert(row(id)) }
+        server.answer = { postgrestError(HttpStatusCode.UnprocessableEntity, code = "23514") }
+
+        // When
+        val report = client.syncPendingMutations()
+
+        // Then
+        assertEquals(SyncStopReason.ListFull, report.stopReason)
+        assertEquals(100 to 1, report.rejected.size to report.remainingCount)
+        assertNull(client.syncStatus.value.lastSyncError)
+        client.close()
+    }
+
+    @Test
     fun a_sync_that_cannot_reach_the_network_stops_for_it() = runTest {
         // Given
         val client = newClient()

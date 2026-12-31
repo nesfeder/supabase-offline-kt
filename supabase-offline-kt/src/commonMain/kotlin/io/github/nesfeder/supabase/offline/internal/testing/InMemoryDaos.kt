@@ -419,7 +419,15 @@ internal open class InMemoryMutationDao : MutationDao {
                     it.owner == owner
             }
             .sortedBy { it.id }
-            .map { PendingGuardedMutation(it.id, it.filterJson, it.baseJson, it.owner) }
+            .map {
+                PendingGuardedMutation(
+                    it.id,
+                    it.filterJson,
+                    it.baseJson,
+                    it.owner,
+                    it.baseVersion,
+                )
+            }
 
     override fun pendingAllFlow(): Flow<List<MutationRow>> = mutations.map { all ->
         all.filter { it.syncedAtMs == null }.sortedBy { it.id }
@@ -494,11 +502,9 @@ internal open class InMemoryMutationDao : MutationDao {
     override suspend fun maxSyncSequence(): Long =
         mutations.value.maxOfOrNull { it.syncSequence ?: 0L } ?: 0L
 
-    override suspend fun recordSchemaCacheMiss(id: Long) {
+    override suspend fun updateReplayTally(id: Long, tally: Int) {
         mutations.update { current ->
-            current.map {
-                if (it.id == id) it.copy(schemaCacheMisses = it.schemaCacheMisses + 1) else it
-            }
+            current.map { if (it.id == id) it.copy(schemaCacheMisses = tally) else it }
         }
     }
 

@@ -9,6 +9,7 @@ import io.github.nesfeder.supabase.offline.internal.logging.EngineLogLevel
 import io.github.nesfeder.supabase.offline.internal.logging.EngineLogger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -115,6 +116,33 @@ class AutomaticReplayTest {
 
         // Then — waits of 1, 2 and 4 seconds, then 4 again
         assertEquals(listOf(0L, 1_000L, 3_000L, 7_000L, 11_000L, 15_000L), passTimes)
+    }
+
+    @Test
+    fun a_failed_send_is_tried_again_with_up_to_a_quarter_more_by_chance() = runTest {
+        // Given — chance always adds all it may, and the third pass goes through
+        val passTimes = mutableListOf<Long>()
+        val automaticReplay =
+            AutomaticReplay(
+                scope = backgroundScope,
+                engineLogger = logger,
+                retriesFailures = true,
+                chance = { 1.0 },
+            ) {
+                passTimes += testScheduler.currentTime
+                val stop =
+                    SyncStop.TransientFailure(IllegalStateException("500")).takeIf {
+                        passTimes.size < 3
+                    }
+                SyncReport(0, emptyList(), 0, stop)
+            }
+
+        // When — a write of its own failed, and nothing else asks
+        automaticReplay.sendFailed(IllegalStateException("500"))
+        advanceTimeBy(1.hours)
+
+        // Then
+        assertEquals(listOf(1_250L, 3_750L, 8_750L), passTimes)
     }
 
     @Test

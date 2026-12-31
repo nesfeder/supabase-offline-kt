@@ -19,6 +19,8 @@ package io.github.nesfeder.supabase.offline.bridge
  * @property isQueueCounted whether the three counts have been read from the queue: `false` in the
  *   value a client starts with, where they are `0` for want of a count, and `true` from the first
  *   counted value on.
+ * @property isHeldByFullList whether a queued write, and every later one of the current user, waits
+ *   because the rejected or the conflicted list has no room for it.
  */
 public class BridgeSyncStatus
 internal constructor(
@@ -30,6 +32,7 @@ internal constructor(
     public val lastSyncError: BridgeError?,
     public val conflictedMutationCount: Int,
     public val isQueueCounted: Boolean,
+    public val isHeldByFullList: Boolean,
 )
 
 /** Whether the library believes it can reach the network; a hint, never a gate. */
@@ -117,6 +120,9 @@ public enum class BridgeSyncStopKind {
 
     /** Local data was cleared while the call ran. */
     LOCAL_DATA_CLEARED,
+
+    /** The rejected or the conflicted list has no room for the next write, which stays queued. */
+    LIST_FULL,
 
     /** A reason the bridge has no kind for; never sent while every reason has one. */
     UNKNOWN,

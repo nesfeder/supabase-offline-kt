@@ -35,7 +35,8 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * Keeps [OfflineClient.syncStatus] current: the network, whether a pass runs, the current user's
- * queued, rejected and conflicted counts, and what the last pass and the last send left.
+ * queued, rejected and conflicted counts and whether a full list holds the queue, and what the last
+ * pass and the last send left.
  *
  * Every change goes through [statusLock], a leaf lock: nothing else is taken while it is held, and
  * [publishFinal] sets [statusFinal] under it, after which the status changes no more. The counts
@@ -81,6 +82,7 @@ internal class SyncStatusTracker(
                 lastSyncError = null,
                 conflictedMutationCount = 0,
                 isQueueCounted = false,
+                isHeldByFullList = false,
             )
         )
 
@@ -179,6 +181,7 @@ internal class SyncStatusTracker(
                                         rejectedMutationCount = counts.rejected,
                                         conflictedMutationCount = counts.conflicted,
                                         isQueueCounted = true,
+                                        isHeldByFullList = counts.isHeldByFullList,
                                         lastSyncedAt = status.lastSyncedAt ?: restoring?.at,
                                     )
                                 }
@@ -249,9 +252,10 @@ internal class SyncStatusTracker(
      * [SyncStatus.lastSyncError], built without the failure's message; a pass that ran to the end
      * clears it, and records [SyncStatus.lastSyncedAt] when it left the session's queue empty. A
      * change of user or a clear clears it too, as the writes it held back are another user's or
-     * gone. A pass that got no newer answer for the writes, since the session was not ready, access
-     * was off, an earlier write waits in another table or another sender has the next one, leaves
-     * it as it was.
+     * gone, and so does a full list, since the server answered. A pass that got no newer answer for
+     * the writes, since the session was not ready, access was off, an earlier write waits in
+     * another table, another sender has the next one or the next one is not the timer's to send
+     * again, leaves it as it was.
      */
     suspend fun recordPassEnded(report: EngineSyncReport) {
         when (val stop = report.stop) {
@@ -270,13 +274,14 @@ internal class SyncStatusTracker(
                     status.copy(lastSyncError = syncFailureOf(stop.cause))
                 }
             SyncStop.SessionChanged,
-            SyncStop.LocalDataCleared ->
-                publishStatus { status -> status.copy(lastSyncError = null) }
+            SyncStop.LocalDataCleared,
+            SyncStop.ListFull -> publishStatus { status -> status.copy(lastSyncError = null) }
             SyncStop.SessionNotReady,
             SyncStop.IdentityUnknown,
             SyncStop.NetworkDisabled,
             is SyncStop.HeldBehindOtherTables,
-            SyncStop.HeadInFlight -> Unit
+            SyncStop.HeadInFlight,
+            SyncStop.MayAddRowsAgain -> Unit
         }
     }
 

@@ -8,7 +8,8 @@ import kotlinx.serialization.json.JsonObject
 
 /**
  * A queued write the server refused for good when it was replayed, kept on the rejected list until
- * the app dismisses or retries it ([Offline.rejectedMutations]).
+ * the app dismisses or retries it ([Offline.rejectedMutations]); or one set aside because it kept
+ * failing, or needs one that did ([setAsideWith]).
  *
  * Only a write that waited in the mutation queue can end up here. A write sent at once that the
  * server refuses throws the server's error to its caller instead, as supabase-kt's verbs do.
@@ -22,11 +23,16 @@ import kotlinx.serialization.json.JsonObject
  * @property body the body the write sent, or `null` for a DELETE, a stored body that can no longer
  *   be read, or one too large to keep on the list (then [RejectedMutation.isRetryable] is `false`).
  * @property serverError what the server answered, or `null` when the library refused the write
- *   itself because it could no longer be replayed exactly as it was made.
+ *   itself because it could no longer be replayed exactly as it was made, or set it aside to wait
+ *   for another.
  * @property message why it was refused, in words: the server's message, or the library's reason.
  * @property rejectedAt when it was refused, by the device's clock.
  * @property isRetryable whether [Offline.retryRejectedMutation] can queue it again. It cannot when
  *   its body was too large to keep on the list.
+ * @property setAsideWith for a write that was set aside rather than refused
+ *   ([Offline.Config.setAsideFailingWrites]), the [id] of the one that kept failing: its own, or
+ *   for a write set aside only to wait for it, the other's, and then [serverError] is `null`. A
+ *   retry of any of them queues them all, in order. `null` for a write that was refused.
  */
 @ConsistentCopyVisibility
 public data class RejectedMutation
@@ -41,6 +47,7 @@ internal constructor(
     public val message: String,
     public val rejectedAt: Instant,
     public val isRetryable: Boolean,
+    public val setAsideWith: Long? = null,
 )
 
 /**

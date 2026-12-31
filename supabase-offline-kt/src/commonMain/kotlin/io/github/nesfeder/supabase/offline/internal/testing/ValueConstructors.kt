@@ -31,6 +31,7 @@ import io.github.nesfeder.supabase.offline.SyncFailedException
 import io.github.nesfeder.supabase.offline.SyncReport
 import io.github.nesfeder.supabase.offline.SyncStatus
 import io.github.nesfeder.supabase.offline.SyncStopReason
+import io.github.nesfeder.supabase.offline.UnrecognizedResponseException
 import io.github.nesfeder.supabase.offline.UploadOutcome
 import io.github.nesfeder.supabase.offline.internal.postgrest.ResultProvenance
 import io.github.nesfeder.supabase.offline.internal.postgrest.provenancedResult
@@ -80,6 +81,10 @@ public object ValueConstructors {
     /** A [NetworkDisabledException] with [message]. */
     public fun networkDisabledException(message: String): NetworkDisabledException =
         NetworkDisabledException(message)
+
+    /** An [UnrecognizedResponseException] for an answer of type [contentType]. */
+    public fun unrecognizedResponseException(contentType: String?): UnrecognizedResponseException =
+        UnrecognizedResponseException(contentType)
 
     /** An [OfflineClientClosedException] with no cause. */
     public fun offlineClientClosedException(): OfflineClientClosedException =
@@ -306,6 +311,7 @@ public object ValueConstructors {
             lastSyncError,
             conflictedMutationCount = 0,
             isQueueCounted = true,
+            isHeldByFullList = false,
         )
 
     /**
@@ -330,6 +336,7 @@ public object ValueConstructors {
             lastSyncError,
             conflictedMutationCount,
             isQueueCounted = true,
+            isHeldByFullList = false,
         )
 
     /** A [SyncStatus] with the given fields, [SyncStatus.isQueueCounted] included. */
@@ -352,6 +359,31 @@ public object ValueConstructors {
             lastSyncError,
             conflictedMutationCount,
             isQueueCounted,
+            isHeldByFullList = false,
+        )
+
+    /** A [SyncStatus] with the given fields, [SyncStatus.isHeldByFullList] included. */
+    public fun syncStatus(
+        network: NetworkStatus,
+        pendingMutationCount: Int,
+        rejectedMutationCount: Int,
+        isSyncing: Boolean,
+        lastSyncedAt: Instant?,
+        lastSyncError: SyncFailedException?,
+        conflictedMutationCount: Int,
+        isQueueCounted: Boolean,
+        isHeldByFullList: Boolean,
+    ): SyncStatus =
+        SyncStatus(
+            network,
+            pendingMutationCount,
+            rejectedMutationCount,
+            isSyncing,
+            lastSyncedAt,
+            lastSyncError,
+            conflictedMutationCount,
+            isQueueCounted,
+            isHeldByFullList,
         )
 
     /** A [MutationConflict] with the given fields. */

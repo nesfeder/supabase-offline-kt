@@ -7,8 +7,9 @@ import io.github.nesfeder.supabase.offline.internal.isNetworkOrConnectivityFailu
 
 /**
  * Whether this failure is the network's rather than the server's: a timeout, or an I/O failure such
- * as supabase-kt's `HttpRequestException`, here or in a cause. A cancellation, or anything carrying
- * an HTTP status, never is.
+ * as supabase-kt's `HttpRequestException` (a refused TLS certificate among them), or an answer that
+ * is not the server's ([UnrecognizedResponseException]), here or in a cause. A cancellation, or
+ * anything carrying an HTTP status, never is.
  *
  * It is the same test the library applies to decide when a read falls back to the cache and a write
  * is queued. Use it to tell an expected offline failure from a server's error.

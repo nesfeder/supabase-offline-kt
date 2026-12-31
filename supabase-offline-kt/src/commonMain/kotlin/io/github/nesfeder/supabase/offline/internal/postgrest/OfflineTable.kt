@@ -671,6 +671,13 @@ internal class OfflineTable(
                     }
             }
 
+        // A pass sends it, so the caller waits for the device alone
+        if (mutationStrategy == MutationStrategy.QueueFirst) {
+            engineLogger.debug { "$operationLabel $table queued; a pass sends it" }
+            requestSync()
+            return MutationOutcome.Queued(pendingMutationOf(queued.row))
+        }
+
         val sent =
             try {
                 headSender.sendAtHead(queued.id, identity, performOnline) { result ->

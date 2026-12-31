@@ -242,6 +242,7 @@ Each returns a `MutationOutcome`, and `mutationStrategy` defaults to `QueueIfOff
 | Case | What it does | Rule |
 | --- | --- | --- |
 | `QueueIfOffline` (default) | Saves the write to the mutation queue, sends it at once when nothing of the user waits ahead of it, and otherwise leaves it for a later pass. | It keeps its place among the user's writes in every table, and cached reads show it at once. |
+| `QueueFirst` | Saves the write to the mutation queue, asks for a pass and returns `Queued`. | The caller never waits for the server; a refusal goes to the rejected list. |
 | `OnlineOnly` | Sends the write now, and throws when it cannot. | Never queued and never patched into the cache; it can reach the server before writes still queued, to the same rows or to a parent row. |
 
 `MutationOutcome` is a closed set of two:
@@ -347,11 +348,12 @@ listed, counted, discarded, dismissed or retried: their ids are inert.
 id `MutationOutcome.Queued` carried, and a write the server later refuses keeps it on the rejected
 list. Writes are sent in id order, not `createdAt` order.
 
-**The rejected list's bounds.** It holds the newest 100 entries of every user together, within
+**The rejected list's bounds.** It holds at most 100 entries of each user, within
 512 K characters. A body longer than 16 K characters is not kept (its length is), so that entry has
 `isRetryable = false`; the server's message, details and hint are kept to 4 K characters each.
-When the list is full the oldest entries go, and their writes are lost; nothing reports it, so an
-app lets its user dismiss or retry each entry.
+No entry goes to make room: while the list is full, the next write it would take stays queued and the
+pass stops with `ListFull`, which `SyncStatus.isHeldByFullList` shows, so an app lets its user dismiss or retry each entry. The conflicted list
+is bounded the same way.
 
 ### Sync
 
@@ -404,14 +406,17 @@ waits however many requests arrive:
 | The session settles into a user with writes queued | Yes |
 | The network comes back: the monitor or the app's `networkAvailability` turns `true`, or `enableNetwork()` is called, and then the network is reachable and the session settled into a user with writes queued | Yes |
 | A client without Auth opens with writes an earlier run left queued (its session is settled from the start, so no other trigger fires for them): one pass | Yes |
-| A write is queued behind an earlier one; a write sent, refused or discarded leaves writes queued behind it; a rejected write is retried; a conflicted write is settled with `KeepLocal` or `Apply` | No |
+| A send failed for a reason that may pass, a write's own, a pass's or the app's sync, and the wait below is over | Yes |
+| A write is queued behind an earlier one; a write sent, refused or discarded leaves writes queued behind it; a rejected write is retried; a rejected or conflicted write is dismissed; a conflicted write is settled with `KeepLocal` or `Apply` | No |
 
 The last row runs whatever `autoSync` says. With write-ahead, an online write returns `Queued`
 whenever anything of its user waits ahead of it, and only these passes send it; without them it
-would wait for the app with nothing to show for it. No timer runs a pass again: after an automatic
-pass that stopped on a failure that may pass, the next pass a trigger asks for runs no sooner than
-1 s after it ended, doubling up to 60 s, and at least as long as a `Retry-After` the server sent,
-up to an hour. The session settling and the network coming back end that wait at once and start it
+would wait for the app with nothing to show for it. After a send that failed for a reason that may
+pass, the next pass runs, by itself with `autoSync`, 1 s after it ended, doubling up to 60 s, with up
+to a quarter more by chance, and at least as long as a `Retry-After` the server sent, up to an hour. A
+pass that finds nothing queued asks for no other. A pass reads the queue again at its end, until
+nothing was queued meanwhile, and one that meets another sender's write in flight waits for it and
+runs again, unless that send failed: then the wait above comes first. The session settling and the network coming back end that wait at once and start it
 again from 1 s, but never before a `Retry-After` has passed. No
 automatic pass runs while network access is off. While the monitor says offline, an automatic pass
 still runs, since a monitor can be wrong, until one fails for want of a connection: after that, none
@@ -438,6 +443,7 @@ one failed read never turns a trigger off.
 | `network: NetworkStatus` | Whether the library believes it can reach the network. Current as soon as `disableNetwork()` or `enableNetwork()` returns. |
 | `pendingMutationCount`, `rejectedMutationCount`, `conflictedMutationCount` | The current user's queued writes, rejected entries and conflicted entries. They follow each change to the queue shortly after it, read together, so a write moving between the queue and either list is counted in exactly one. A failed read of either is logged, and they follow the queue again after a wait that doubles up to about a minute. |
 | `isQueueCounted: Boolean` | Whether the three counts have been read from the queue: `false` in the value a client starts with, where they are `0` for want of a count, and `true` from the first counted value on, the last value at `close()` included. |
+| `isHeldByFullList: Boolean` | Whether a queued write of the current user, and those behind it, wait for room on the rejected or the conflicted list. Set by the pass that found none, in memory, so a new client's first pass sets it again; cleared when an entry leaves either list or the write leaves the queue. No failure, so `lastSyncError` does not carry it. |
 | `isSyncing` | Whether a pass is sending, started by the app or by the library; `false` while a pass waits for the session to settle. |
 | `lastSyncedAt: Instant?` | When a pass, or a write sent at once, last left the current user's queue empty, a pass over an already empty queue included, to the millisecond. Kept on the device with whose queue it was, in the `last_synced_at` reserved row: a new client carries it from its first counted value on; `clearLocalData()` and a drop of the cache for another identity take it back. |
 | `lastSyncError: SyncFailedException?` | The failure that last stopped a pass with writes queued: the server's `httpStatus` and `code`, or a failure the network or the device caused. Cleared when a later pass runs to the end or stops because the session changed user, when sending empties the queue, and when local data is cleared; a pass stopped because the session is not ready, access is off or a write waits behind another table leaves it as it was. |
@@ -577,6 +583,7 @@ not yet sent go out.
 | `abstract class OfflineException : Exception` | A failure the library itself reports. The hierarchy is open: a release may add a subclass, so match the ones you handle and keep a branch for the rest. No public constructor. |
 | `CacheMissException` | A cache-only read found nothing it may serve; a reactive one only for a shape the cache never holds. |
 | `MutationNotQueueableException` | A write the queue cannot hold could not be sent for want of a connection. |
+| `UnrecognizedResponseException` | A write or an `rpc` was answered with a success that is not the server's; a connectivity failure. |
 | `NetworkDisabledException` | A request that must reach the server was made while network access was off. |
 | `SyncFailedException` | Why a pass stopped with writes queued; `httpStatus` and `code`. |
 | `class OfflineClientClosedException : IllegalStateException` | The closed error: a call on a closed client, or one the closing stopped. It is not an `OfflineException`, so a `catch (e: IllegalStateException)` catches it, and its message is "This offline client is closed", which apps may match. No public constructor. |
@@ -608,7 +615,7 @@ val supabase = createSupabaseClient(url, key) {
 | `Offline.Config.inMemory(clock, store)`, `inMemory(clock, realtime, store)`, `InMemoryStore` | Keep the in-memory local data from one client to the next: a client built over a store after an earlier one closed finds its queued writes, rejected and conflicted lists, cached queries and files. | One client holds a store at a time: building another while it is open or still closing fails with `IllegalStateException`. Nothing a close does clears the store; `clearLocalData()` does. |
 | `FakeRealtime` | Stands in for the Realtime channel of the tables `realtime { }` names: `subscribedTables`, `joinCount` (joins the client has handled), `reportInsert`, `reportUpdate`, `reportDelete`, `failChannel`, `dropChannel`. | An insert or an update whose record does not meet the table's `RealtimeFilter` is dropped, as the server would; a delete is not. The test's `MockEngine` plays the server and answers with the rows as they are after each reported change. |
 | `appliedOutcome`, `queuedOutcome`, `pendingMutation`, `rejectedMutation`, `serverError`, `mutationConflict`, `conflictedMutation`, `querySnapshot`, `cachedResult`, `stalledRefresh`, `syncReport`, `syncStatus`, `cachedFile`, `downloadProgress` (with overloads of `pendingMutation`, `syncReport` and `syncStatus` for the conflict fields) | Build the value types, for an app's own test doubles. | Every field is a parameter; the ones a test rarely sets have defaults. |
-| `cacheMissException`, `mutationNotQueueableException`, `networkDisabledException`, `offlineClientClosedException`, `syncFailedException` | Build the exceptions. | `syncFailedException(isConnectivityFailure = true)` is one `isNetworkOrConnectivityFailure()` accepts. |
+| `cacheMissException`, `mutationNotQueueableException`, `networkDisabledException`, `unrecognizedResponseException`, `offlineClientClosedException`, `syncFailedException` | Build the exceptions. | `syncFailedException(isConnectivityFailure = true)` is one `isNetworkOrConnectivityFailure()` accepts. |
 
 **The version rule.** Use the testing artifact at exactly the library's version. It calls hooks
 marked `@OfflineInternal`, which change between releases, so its published metadata pins the library
@@ -1339,11 +1346,14 @@ The decisions that shaped the API and the engine, with the date each was settled
 | 2026-10-22 | A Realtime channel for each named table, with a status of its own (`realtimeTableStatus`) beside the summed `realtimeStatus`; a leave sends the leave supabase-kt 3.6.0 skips for a channel not joined, and closes a socket that holds only the library's channels when supabase-kt's own rejoin has stopped its read loop. | One binding the server refused, such as a filter on a renamed column, ended the one shared channel, so every named table lost Realtime and was read again at each retry. supabase-kt reports a refused binding as an error on the channel and names no binding, so quarantining the refused one would mean probing subsets; a channel per table costs a join message per table and nothing more in reads. |
 | 2026-11-08 | supabase-kt 3.9.0, with Ktor 3.6.0, kotlinx.coroutines 1.11.0 and okio 3.18.2 held to it. The rules it made unnecessary go: two top-level filters on one column are sent, captured and replayed; a pattern list is refused only when empty; object names with `%`, `?` or `#` are cached. An `in` element or group value with a quote or a backslash is still refused. A channel's feed ends on a refused binding's system message, the socket close that freed supabase-kt's stuck rejoin goes, and the library closes the socket itself when network access goes off with nothing else on it. | 3.9.0 is the first release with both Realtime fixes the 2026-10-04 pin waited for (supabase-community/supabase-kt#1395 and #1402). It sends every value of a parameter, quotes a pattern or array element as Postgres reads it and percent-encodes object names, so those refusals guarded nothing; keeping the first-value capture while both values are sent would have replayed queued writes broader than written. On 3.9 a refused binding leaves the channel joined and is only logged, so without the watch a table would read `Subscribed` and receive nothing, and an empty socket lingers for `disconnectOnEmptyChannelsAfter`, which would break the promise that nothing is sent while access is off. The cache keys of the queries whose quoting changed change once; normalizing keys was rejected, since it would re-implement supabase-kt's quoting for good. |
 
+| 2026-12-30 | A send that failed for a reason that may pass is tried again on a timer, with `autoSync`; replaces "retry the queue on a timer" among what is not done (2026-09-28). | On a connection that stays up and drops one request, nothing asked for another pass: the write waited until the person did something else, and a `QueueFirst` write's caller had been told it would go by itself. The wait is the one a pass asked for already kept, no timer runs with nothing queued, and none while the monitor says offline. |
+| 2026-12-30 | A web page with an error status, and a redirect, are no answer; a full rejected or conflicted list holds the queue rather than drop an entry. | A filter's `403` page rejected a queue of 130 writes, and the list kept 100 of them. A firewall that refuses one write for good now holds the queue, which the app can see and discard; the other way the writes were gone. |
+| 2026-12-30 | A write that needs one that was set aside joins it on the rejected list, and a retried set-aside write is parked, never put to the resolver, when its row changed. | Sent meanwhile, a later edit was replaced by the older write on its retry, by the default `KeepLocal` too, and an update of a row whose insert was set aside changed nothing and read as applied. |
+
 ### What it deliberately does not do
 
 | Settled | Not done | Why |
 | --- | --- | --- |
-| 2026-09-28 | Retry the queue on a timer. | A pass runs only when something asks for one; each makes one attempt at the head. |
 | 2026-09-30 | Join rows across queries. | A row joins a cached list only when it starts matching and another list read with the same select list holds it; a row a list held before is outside its window, not missing. An embedded table's rows come only from the server. |
 | 2026-10-04 | Answer a read never fetched from another cached query's rows, such as one row by its key from a cached list. | A serving path of its own, with its own rules (the same select list, the key compared as the overlay compares it, and a row missing from a list meaning nothing known, since the list may hold a window); it can be added later without a break. Read the row from the list instead. |
 | 2026-09-30 | Evaluate conditions beyond `eq`, `neq`, `in` and `is`. | Each needs Postgres's collation and type rules to be right; unknown is always safe. |
@@ -1364,7 +1374,7 @@ What the library promises, each with the tests that pin it:
 | --- | --- |
 | A user's queued writes are sent in the order they were made, across tables, and none overtakes an earlier one of the same user, in any pass: a pass for one table stops at a write with an earlier one queued in another table. `OnlineOnly` writes, writes the queue cannot hold, `rpc` and Storage writes are never queued, so they go around the queue, but for an upload made with `QueueIfOffline`, which is sent where its id falls. | `WriteAheadOrderTest`, `MutationQueueReplayOrderTest`, `OnlineWriteJoinsQueueTest`, `HeadSendTest`, `SyncReportTest`, `QueuedUploadTest` |
 | With Auth installed, a queued write is sent with its owner's token or not at all. A PostgREST configured with its own `jwtToken` is not checked. | `ReplayTokenBindingTest`, `ReplayOwnerCheckTest`, `PerIdentityQueueTest` |
-| No write leaves the queue silently. It leaves when the server accepts it; when the server refuses it for good on replay, or its schema-cache refusals reach the bound (it goes to the rejected list); when the library can no longer replay it exactly as it was made (the rejected list too); when, sent at once, it fails with a status that does not keep it queued, a refusal or a `500` from the database among them (the error is thrown to its caller); when a conflict is settled with `KeepServer` (counted in `conflictsKeptServerCount`) or parked (the conflicted list); or when the app discards it or clears local data. A failure that may pass leaves it queued. | `MutationQueueTransientFailureTest`, `SchemaCacheMissTest`, `HeadSendTest`, `DiscardPendingMutationTest`, `RejectedMutationListTest`, `GuardedReplayOutcomesTest`, `ConflictedListTest`, `UnknownOperationRowAndroidTest`, `UnknownOperationRowIosTest` |
+| No write leaves the queue silently. It leaves when the server accepts it; when the server refuses it for good on replay, or its schema-cache refusals reach the bound (it goes to the rejected list, and stays queued while that is full); when, with `setAsideFailingWrites`, it keeps failing by its own fault, with the writes that wait for it, those made later included (the rejected list, `setAsideWith` set); when the library can no longer replay it exactly as it was made (the rejected list too); when, sent at once, it fails with a status that does not keep it queued, a refusal or a `500` from the database among them (the error is thrown to its caller); when a conflict is settled with `KeepServer` (counted in `conflictsKeptServerCount`) or parked (the conflicted list); or when the app discards it or clears local data. A failure that may pass leaves it queued. | `MutationQueueTransientFailureTest`, `SchemaCacheMissTest`, `HeadSendTest`, `DiscardPendingMutationTest`, `RejectedMutationListTest`, `GuardedReplayOutcomesTest`, `ConflictedListTest`, `SetAsideFailingWritesTest`, `RetriedSetAsideWriteTest`, `WebPageRefusalTest`, `FailedSendIsTriedAgainTest`, `UnknownOperationRowAndroidTest`, `UnknownOperationRowIosTest` |
 | On a table whose configured key matches a unique key on the server, a keyed INSERT whose send may have reached the server is never inserted twice. | `MutationQueueIdempotentReplayTest`, `UnconfirmedSendProofTest`, `UndeliveredRequestsAndroidTest`, `UndeliveredRequestsIosTest` |
 | Answering a read from the cache sends no request. | `CachedReadsSendNothingTest` |
 | The time the queue was last emptied is kept across clients for the identity whose queue it was, and never shown for another. | `SyncStatusTest`, `SyncStatusTrackerTest`, `CacheOwnershipTest` |
