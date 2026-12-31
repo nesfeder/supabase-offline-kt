@@ -20,24 +20,39 @@ All notable changes to this project are recorded in this file. The format follow
   head of the queue before it returns, so on a connection that says it is up and carries nothing the
   caller waits for the request to time out. A `QueueFirst` write's refusal is on the rejected list,
   never thrown. `upload(path, data, mutationStrategy)` takes it too. The Swift package does not have
-  it yet.
+  it yet. It is a new case of the sealed `MutationStrategy`: a `when` over a strategy without an
+  `else` needs a branch for it when it is next compiled.
 - `Offline.Config.setAsideFailingWrites`, `false` by default: a queued write the database keeps
   failing for what it is (a `5xx` with a SQLSTATE that does not name the server's own state, or a
   `401` with one) is set aside on the rejected list at the fifth failure, each counted at least 30
   seconds after the last, with the user's later writes to its rows and those that name a row it
-  creates, so the rest of the queue goes. A retry of any of them queues them all again in order.
-  Nothing set aside is dropped to make room on the list; what the list cannot keep whole stays
-  queued. `RejectedMutation.setAsideWith` tells such an entry from a refused one. The Swift package
-  does not have either yet.
+  creates, those made while it is on the list included, so the rest of the queue goes. A retry of
+  any of them queues them all again in order, and never replaces a later change it can see: with a
+  version column, one whose row changed meanwhile is parked on the conflicted list without asking
+  the resolver. What the list cannot keep whole stays queued. `RejectedMutation.setAsideWith` tells
+  such an entry from a refused one. The Swift package does not have either yet.
 - `UnrecognizedResponseException`, thrown by an `OnlineOnly` write, an `rpc` or a Storage write whose
   success is not the server's (see Fixed). `isNetworkOrConnectivityFailure()` is `true` for it.
+- `SyncStopReason.ListFull`: a sync stopped at a write that the rejected or the conflicted list has
+  no room for (see Fixed). The Swift package's `SyncStopReason.Kind` has `listFull`.
 
 ### Changed
 
+- With `autoSync`, the default, a send that failed for a reason that may pass is tried again by
+  itself, while the app runs: after 1 s, doubling to 60 s, with up to a quarter more by chance, and
+  never before a `Retry-After`. Until now a write whose send failed on a connection that stayed up
+  waited for another write, a network change, a new session or the app's own sync. Nothing runs
+  while the monitor says offline or nothing is queued, and `autoSync = false` keeps it off. A test on
+  virtual time whose server never recovers no longer becomes idle: advance the time by an amount.
+- The rejected and the conflicted list no longer drop their oldest entry when full (see Fixed).
+  Dismissing an entry asks for a pass when writes are queued.
 - An entry of the rejected list set aside with `setAsideFailingWrites` is stored with one more
   optional field, `setAsideWith`. Entries already on a device read as before, as refused, and an
   earlier build reads past the field, treating such an entry as refused: it retries one alone, and
-  drops the oldest to make room.
+  drops the oldest to make room. The queue's `schema_cache_misses` column also counts such a
+  write's own failures, in thousands, and marks one retried after being set aside with a million;
+  an earlier build that opens the database reads that as misses past its bound, and would reject
+  such a write, to its list, at the next schema cache miss.
 
 ### Deprecated
 
@@ -55,6 +70,20 @@ All notable changes to this project are recorded in this file. The format follow
   delete, move or copy answered with a web page fails the same way, where a delete, a move or a copy
   passed for done and an upload made to wait was dropped. The read by key that settles a guarded
   write no longer takes a page, or a blank body, for the row being gone.
+- A filter's or a portal's page with an error status is no longer taken for the server's refusal. A
+  `403` page met by a queue moved every write to the rejected list, and past 100 dropped the oldest
+  for good, with the sync reading `Completed`. A web page with a status that is not a success, and a
+  redirect, now count as no answer for writes, uploads and reads: a queued write stays queued, one
+  sent at once returns `Queued`, and otherwise the exception is a connectivity failure with no
+  `httpStatusOrNull()`. JSON, plain text and answers with no type are the server's, as before. A
+  firewall that answers one write with a page every time now holds the queue at it, until the app
+  discards it.
+- No write is dropped to make room on the rejected or the conflicted list. While one is full, the
+  next write it would take stays queued and the sync stops with `ListFull`.
+- A database that takes only reads, as Supabase makes one whose disk is full, no longer rejects
+  every write sent meanwhile: PostgREST answers `405` with `25006`, which now keeps a write queued.
+- A Storage write answered with a success that is not JSON, or that names no type and does not start
+  as JSON, is no answer from Storage, as a web page is not.
 
 ## [0.4.0] - 2026-11-10
 

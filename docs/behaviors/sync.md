@@ -32,11 +32,13 @@ Passes are coalesced: at most one runs and one waits, however many triggers arri
 | The session settles into a user with writes queued | Yes |
 | The network comes back: the monitor or your `networkAvailability` turns online, or `enableNetwork()` is called | Yes |
 | A client without Auth, and without `identityFromAccessToken`, opens with writes an earlier run left queued (its session is settled from the start, so no other trigger fires for them). With the setting, the token naming a user is the session settling | Yes |
-| A write is queued behind an earlier one; a write sent, refused or discarded leaves writes behind it; a rejected write is retried | No |
+| A send failed for a reason that may pass, and the wait [below](#waiting-between-passes) is over | Yes |
+| A write is queued behind an earlier one; a write sent, refused or discarded leaves writes behind it; a rejected write is retried or dismissed | No |
 
 The last row runs whatever `autoSync` says: a write made online that returned `Queued` would
 otherwise wait for the app with nothing to show for it. With `autoSync = false`, call
-`syncPendingMutations()` yourself when the network comes back and when a user signs in.
+`syncPendingMutations()` yourself when the network comes back, when a user signs in and after a
+sync that stopped on a failure.
 
 ## The connectivity monitor is a hint, never a gate
 
@@ -60,30 +62,34 @@ switch is a gate.
 
 ## Waiting between passes
 
-No timer runs a pass again after one fails. A pass runs only when something asks for one: the
-network coming back, the session settling anew (a sign-in, or Auth refreshing the token), a write
+A send that fails for a reason that may pass is tried again by itself: a write sent at once that
+stayed queued, one of the library's own passes, or your `syncPendingMutations()` call. The next pass
+runs 1 s after the failure, then 2 s after the next, doubling up to 60 s, each with up to a quarter
+more by chance so that devices stopped by one outage do not return together, and at least as long as
+a `Retry-After` the server sent, up to an hour. It stops when a pass leaves nothing queued or ends
+any other way, when the monitor says offline (the network coming back starts the next pass then), and
+when the client closes. With nothing queued no timer runs. It needs `autoSync`, and it runs while the
+process does: the system may stop an app in the background.
+
+Other things ask for a pass too: the network coming back, the session settling anew (a sign-in, or Auth refreshing the token), a write
 queued behind pending ones, a write sent, refused or discarded that leaves more queued, a rejected
 write retried, a conflicted write settled with `KeepLocal` or `Apply`, a client without Auth
 opening with writes queued, or your own `syncPendingMutations()` call. Requests made while a pass
-runs are folded into one more. After an automatic pass stopped on a failure that may pass (the
-table [below](#what-happens-to-each-write) says which), the next pass asked for runs no sooner
-than 1 s after the failed one ended, doubling up to 60 s, and at least as long as a `Retry-After`
-the server sent, up to an hour; a pass that ends any other way resets the wait. The network coming
+runs are folded into one more. While the wait after a failure lasts (the table
+[below](#what-happens-to-each-write) says which failures), a pass asked for waits it out; a pass
+that ends any other way resets it. The network coming
 back and the session settling end that wait at once and start it again from 1 s, but never before
 a `Retry-After` has passed. A pass you start with `syncPendingMutations()` goes at once and moves
 no wait. With `autoSync` off, only the write-path triggers and your call remain.
 
-So time alone never rejects a write PostgREST's schema cache keeps refusing (`PGRST204`,
-`PGRST205`). It is rejected at the tenth refusal counted, and a refusal is counted only 30 seconds
-or more after the last one counted; each comes from the write's own first send or from a pass one
-of the triggers above asked for. That takes at least ten such sends, 30 seconds apart, and between
-them nothing runs.
+A write PostgREST's schema cache keeps refusing (`PGRST204`, `PGRST205`) is rejected at the tenth
+refusal counted, and a refusal is counted only 30 seconds or more after the last one counted. With
+`autoSync` and the app open that takes about ten minutes; a migration's cache reload takes seconds.
 
 ## When to call sync
 
-Nothing fires when the app comes to the foreground, and after a failed pass nothing runs another
-until something asks for one, and then not before the wait above has passed. Call
-`syncPendingMutations()` then, as the samples do (Android from the activity's `onStart`, iOS when
+Nothing fires when the app comes to the foreground, and a wait that began before it went to the
+background may still have to pass. Call `syncPendingMutations()` then, as the samples do (Android from the activity's `onStart`, iOS when
 the scene's phase becomes `.active`):
 
 From the samples: [OfflineTasksApplication.kt](https://github.com/nesfeder/supabase-offline-kt/blob/main/samples/android/src/main/kotlin/io/github/nesfeder/offlinetasks/OfflineTasksApplication.kt) · [AppModel.swift](https://github.com/nesfeder/supabase-offline-kt/blob/main/samples/ios/OfflineTasks/App/AppModel.swift)
@@ -126,10 +132,11 @@ sends that token whoever is signed in, so the owner check of
 | The server answers | The write |
 | --- | --- |
 | It accepts it | Leaves the queue; it stays in the overlay until the cached lists have been fetched again after it |
-| No connection, a success that is not the server's (a portal's or a filter's page), a `401`, `408`, `429` or any `5xx`, or a failure on the device | Stays queued, and the pass stops; `syncStatus.value.lastSyncError` says why |
+| No connection, an answer that is not the server's, whatever its status (a portal's or a filter's page, a redirect: [below](failures.md#answers-that-are-not-the-servers)), a `401`, `408`, `429` or any `5xx`, a database that takes only reads for now (`25006`, as when its disk is full), or a failure on the device | Stays queued, and the pass stops; `syncStatus.value.lastSyncError` says why |
 | PostgREST's schema cache does not know the table or a column yet (`PGRST204`, `PGRST205`) | Stays queued, and the pass stops; the tenth refusal counted, each 30 seconds or more after the last and each from the write's own send or a pass a trigger asked for, rejects it ([above](#waiting-between-passes)) |
 | With [`setAsideFailingWrites`](../reference/configuration.md#setasidefailingwrites) on, the database itself fails it for what it is: a `5xx`, or a `401` for a role that may not write, with a SQLSTATE that does not name the server's own state | Stays queued, and the pass stops; the fifth such failure counted, each 30 seconds or more after the last, sets it aside on the rejected list with the later writes that wait for it, and the pass goes on ([Writes set aside](failures.md#writes-set-aside)) |
-| Any other `4xx` | Moves to the rejected list, and the pass goes on |
+| Any other `4xx` | Moves to the rejected list, and the pass goes on; when the list is full it stays queued, and the pass stops |
+| (It touches the row of a write that was set aside, or names a row that one creates) | Not sent: moves to the rejected list with that write, and the pass goes on ([Writes set aside](failures.md#writes-set-aside)) |
 | (The library can no longer replay it exactly as it was made) | Moves to the rejected list with no `serverError`, and the pass goes on |
 | No row at the version the device saw, on a table with a version column | One read by key tells the case: already applied or gone (synced), a policy denial (the rejected list), or a moved row, which the resolver settles: resent, dropped or parked on the conflicted list, and the pass goes on ([Conflicts and merging](conflicts.md#the-five-outcomes)) |
 
@@ -178,13 +185,14 @@ gives the reason its last pass ended for. In Swift it is a `kind`, with the fail
 | Reason | Why the call returned | What remains |
 | --- | --- | --- |
 | `Completed` | It went through every write it found queued: each was sent, refused, parked or dropped | Only the writes queued while it ran |
-| `NetworkUnavailable` | A write could not reach the server, or got no answer in time | That write and those after it |
+| `NetworkUnavailable` | A write could not reach the server, got no answer in time, or was answered by something else, such as a filter's page | That write and those after it |
 | `ServerFailure(error)` | The server answered a write with a failure that may pass: a `5xx`, `408`, `429` or `401`, a schema cache miss, or a `403` or `409` while an earlier write is still queued. `error` has the status and code | That write and those after it |
 | `LocalFailure(error)` | A failure on the device: the local database failing, a request header the HTTP client refuses, or the pass canceled by something other than the caller or a clear | The writes it did not send |
 | `SessionNotReady` | The session did not settle within the wait, or could not be told while it restored or refreshed | Every write; a pass sends them once the session settles |
 | `SessionChanged` | The session changed user while it ran | The new user's writes go in a later pass |
 | `NetworkDisabled` | Network access is off ([below](#the-network-switch)) | Every write it did not send |
 | `HeldBehindOtherTables` | A call for one table reached a write with an earlier one queued in another table | `heldBehindOtherTablesCount` of them |
+| `ListFull` | A write had to go to the rejected or the conflicted list, and that list is full; neither drops an entry to make room | That write and those after it, until an entry is dismissed, retried or resolved |
 | `LocalDataCleared` | Local data was cleared while it ran | Nothing: the clear removed the writes |
 
 The set is open: a later release may add a reason, so a `when` over it keeps an `else` branch, and

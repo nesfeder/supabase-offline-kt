@@ -240,12 +240,12 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * app shows so its user can fix or drop a write that will never go through on its own.
      *
      * The list is kept on the device across restarts until each entry is dismissed or retried, and
-     * holds the newest 100 entries of every user together, within a size bound; when it is full,
-     * the oldest entries go, and their writes are lost, with nothing to report it. Let the user
-     * dismiss or retry each entry, so the list stays short. A write [Config.setAsideFailingWrites]
-     * set aside is listed too, its [RejectedMutation.setAsideWith] set, and never leaves the list
-     * to make room. It shows the current user's entries, and those with no user recorded that they
-     * may take over; never another user's.
+     * holds at most 100 entries of every user together, within a size bound. No entry leaves it to
+     * make room: while it is full, the next write it would take stays queued and holds the writes
+     * behind it ([SyncStopReason.ListFull]), until an entry is dismissed or retried. Let the user
+     * do either, so the list stays short. A write [Config.setAsideFailingWrites] set aside is
+     * listed too, its [RejectedMutation.setAsideWith] set. It shows the current user's entries, and
+     * those with no user recorded that they may take over; never another user's.
      *
      * A write sent at once, because nothing of the user was queued ahead of it, that the server
      * refuses is not listed: its caller gets the server's error, as from supabase-kt. A collection
@@ -281,8 +281,11 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * asks for it to be sent: for when the cause has been fixed, such as a missing parent row or a
      * policy. It leaves the rejected list. An entry that was set aside
      * ([RejectedMutation.setAsideWith]) goes back with every entry still listed that was set aside
-     * with it, in the order they were made. Nothing happens when the current user has no entry with
-     * this id.
+     * with it, in the order they were made, and goes ahead of any later write to the same rows that
+     * is still queued, which gets a new id. On a table with a version column, one whose row changed
+     * on the server since, in a column it sets, is parked on the conflicted list
+     * ([conflictedMutations]) without asking the resolver. Nothing happens when the current user
+     * has no entry with this id.
      *
      * @param id the entry's [RejectedMutation.id].
      * @throws IllegalArgumentException when the entry cannot be retried
@@ -657,9 +660,12 @@ public interface Offline : SupabasePlugin<Offline.Config> {
          *
          * When `true`, it sends them when the session settles into a user with writes queued, when
          * the network comes back, and, for a client without Auth (whose session is settled from the
-         * start), once when the client opens with writes an earlier run left queued. The first two
-         * end at once any wait a failed pass left before the next, though never before a server's
-         * `Retry-After` has passed. `false` stops all three; the app then calls
+         * start), once when the client opens with writes an earlier run left queued. It also tries
+         * a write again by itself after a send that failed for a reason that may pass: after about
+         * a second, then twice as long each time, up to about a minute, and never before a server's
+         * `Retry-After`; not while the monitor says offline, and not once nothing waits. The first
+         * two end at once any wait a failed pass left before the next, though never before a
+         * server's `Retry-After` has passed. `false` stops all of it; the app then calls
          * [syncPendingMutations] itself. Either way, a write queued behind an earlier one of the
          * same user is sent by itself once that one is, as is what a sent, refused or discarded
          * write leaves queued, and a retried rejection: a write made online would otherwise wait
@@ -679,9 +685,10 @@ public interface Offline : SupabasePlugin<Offline.Config> {
          * the role may not write. At the fifth, counted at least 30 seconds apart, the write moves
          * to the rejected list with [RejectedMutation.setAsideWith] set, and the pass goes on. The
          * user's later writes to the same rows, and those that name a row it creates, go with it
-         * and in order; [retryRejectedMutation] on any of them queues them all again. Nothing set
-         * aside is dropped to make room: a write the list cannot keep whole, with the writes that
-         * go with it, stays queued and holds the queue as without this option.
+         * and in order, as does such a write made while they are on the list, which returns
+         * [MutationOutcome.Queued]; [retryRejectedMutation] on any of them queues them all again. A
+         * write the list cannot keep whole, with the writes that go with it, stays queued and holds
+         * the queue as without this option.
          *
          * A failure that may be anyone's never counts: no connection or no answer, a gateway's
          * page, a `408`, `429`, `502`, `503` or `504`, a statement timeout, a serialization

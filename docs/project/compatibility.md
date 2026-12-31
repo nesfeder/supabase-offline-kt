@@ -54,6 +54,10 @@ Semantic versioning in the usual sense:
    `io.github.nesfeder.supabase.offline.testing`, on Android, `iosArm64` and `iosSimulatorArm64`.
    Both source compatibility (your code still compiles) and binary compatibility (a library
    compiled against the old version still links) count.
+   One exception to the first: a minor release may add a case to a sealed type, as the release after
+   0.4.0 adds `MutationStrategy.QueueFirst` to `MutationStrategy`. The changelog names it. Code
+   already compiled runs as before; a `when` over the type that names every case and has no `else`
+   needs a branch for the new one when you next compile it, so keep an `else` where you can.
 2. **The Swift API** of the `SupabaseOffline` and `SupabaseOfflineTesting` products.
 3. **The data on the device**:
     - the database file, its location and its schema version;

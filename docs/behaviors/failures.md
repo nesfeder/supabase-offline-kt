@@ -44,7 +44,7 @@ supabase-kt's or the server's (`PostgrestRestException`, `RestException`, `HttpR
 | `CacheMissException` | A one-shot `CacheOnly` read found nothing it may serve, or any `CacheOnly` read asked for a shape the cache never holds. Nothing was sent. A live `CacheOnly` read of a query that is not cached emits `null` rows, or only the queued writes it admits, instead |
 | `MutationNotQueueableException` | A write the queue cannot hold could not be sent for want of a connection. Its `cause` is that failure, so it counts as a connectivity failure |
 | `NetworkDisabledException` | A request that must reach the server was made after `disableNetwork()`. It counts as a connectivity failure |
-| `UnrecognizedResponseException` | An `OnlineOnly` write, an `rpc` or a Storage write that is not queued was answered with a success that is not the server's, such as a captive portal's page. It counts as a connectivity failure, and carries the answer's `contentType` only |
+| `UnrecognizedResponseException` | An `OnlineOnly` write, an `rpc` or a Storage write that is not queued was answered with a success that is not the server's, such as a captive portal's page. (An error status with a page throws supabase-kt's own exception, also a connectivity failure.) It counts as a connectivity failure, and carries the answer's `contentType` only |
 | `SyncFailedException` | Why a sync pass stopped with writes still queued, as `syncStatus.value.lastSyncError` says. It is never thrown; it carries `httpStatus` and `code` only |
 
 Every call on a closed client throws `OfflineClientClosedException`, and so does a call the
@@ -82,11 +82,32 @@ with a `5xx` holds every later write of its user behind it: when it will never g
 [`setAsideFailingWrites`](../reference/configuration.md#setasidefailingwrites) on, the library sets
 such a write aside by itself when the failure is the write's own.
 
+### Answers that are not the server's
+
+A captive portal, a content filter or a firewall can answer in the server's place, with any status.
+The library tells the two apart by their shape, for a write sent at once, a replay, an upload and a
+read alike:
+
+| The answer | Taken as |
+| --- | --- |
+| A web page (`text/html`, XHTML) with a status that is not a success: `401`, `403`, `404`, `407`, `451`, `500`, `511` and any other but those in the last row | No answer: the write stays queued, `isNetworkOrConnectivityFailure()` is `true` and `httpStatusOrNull()` is `null` |
+| A redirect (`3xx` but `304`), or a proxy asking for its own sign-in (`407`), that is not JSON | The same: neither PostgREST nor Storage sends one for a write |
+| JSON with an error status, whether PostgREST's, Auth's, Storage's or the gateway's in front of them | The server's: a `4xx` is a refusal |
+| Plain text, or no type, with an error status | The server's: a gateway refuses so |
+| `408`, `429`, `502`, `503`, `504`, `520`, `522` or `524`, a page or not | The server's, for its status and `Retry-After`; the write stays queued |
+
+A firewall that answers one write with a page every time, for something in its text, say, therefore
+holds that write, and the later ones of its user, until it is gone from the way or the app discards
+the write with `discardPendingMutation(id)`. The other choice, taking the page for a refusal, let
+one filter move a whole queue to the rejected list. A page never counts toward
+`setAsideFailingWrites`, since it may be the answer to every write.
+
 A success counts only when the server gave it. PostgREST answers in the media type a request
 accepts, so a `200` holding a web page, text nobody asked for, or JSON that is not rows is another's:
 a captive portal, a content filter, a proxy's fallback page. The write is taken as unanswered and
 stays queued. An empty body, a `204` and every type the request itself asks for (`single()`,
-`csv()`, an `Accept` header of your own) count as they are.
+`csv()`, an `Accept` header of your own) count as they are. Storage answers a write in JSON: any
+other type is another's, and so is an answer that names no type and does not start as JSON.
 
 ## The rejected list
 
@@ -125,14 +146,14 @@ meanwhile is a conflict for your resolver, and one moved on other columns only i
 asking ([Conflicts](#conflicts)); neither is an overwrite. Postgres puts the offending values in
 `details` (a duplicate key's value, for one), so show your own words rather than the raw fields.
 
-**Its bounds.** The newest 100 entries of every user together, within 512 K characters. A body
+**Its bounds.** At most 100 entries of every user together, within 512 K characters. A body
 longer than 16 K characters is not kept, so that entry cannot be retried (`isRetryable` is
 `false`); the server's message, details and hint are kept to 4 K characters each. A guarded
 write's base row (the columns it sets, as the device saw them) longer than 16 K characters is not
 kept either, logged at `WARNING`: the retry is guarded by its version alone, so any move of the
-row is a conflict for your resolver, with a base that holds only the version. When the list is full
-the oldest entries go, and their writes are lost: nothing reports the loss yet. Entries that were set
-aside never go to make room.
+row is a conflict for your resolver, with a base that holds only the version. No entry leaves the list
+to make room. While it is full, the next write it would take stays queued and holds the writes
+behind it, and a sync returns `ListFull`; a dismissal or a retry makes room, and the queue goes on.
 
 ### Writes set aside
 
@@ -151,12 +172,34 @@ that failed. The user's later writes that need it are set aside with it, in orde
 that failed gets one try: if it fails the same way, they are set aside again at once, so a retry
 never holds the queue for long. Dismissing one removes that one alone.
 
+A set-aside write is older than anything made since, and a retry does not let it win:
+
+- A write made while it is on the list that touches its rows, or names a row it creates, returns
+  `Queued` and joins it on the list, so a retry sends both in order and the newest stands. One
+  still queued at the retry moves behind it, under a new id. A sync counts it in `rejected`.
+- On a table with a [version column](conflicts.md), a retried write whose row changed on the server
+  meanwhile, in a column it sets, is parked on `conflictedMutations()` with both sides, and so is
+  one whose row is gone and a delete whose row changed at all. Your resolver is not asked, and
+  neither is the default, which would keep the older write. A row that changed in other columns
+  only takes the write.
+
 Set-aside entries take at most half of the list (50 entries, 256 K characters), and none is stored
 without its body. When a write and those that need it do not fit, all of them stay queued, and the
-write holds the queue as it does with the option off. Three things to know: a write to the same row
-made after it was set aside does not wait, so a retry puts the older values over it unless the table
-has a version column; queued uploads are never set aside, nor do they wait for a row that was; and a
-write the library cannot see to be related, such as one a trigger ties to the row, is sent.
+write holds the queue as it does with the option off; so does a later write that would join them.
+
+What a retry can still write over, since the library cannot see it:
+
+- another device's change to the row, on a table without a version column, or for an insert, an
+  upsert, a write whose filter names no single row, or an update of a row that was not cached when
+  it was made: nothing tells the retry that the row moved. Name a version column for any table
+  several people edit;
+- what this device wrote around the queue: with `OnlineOnly`, through an `rpc`, to another schema or
+  as a write the queue cannot hold;
+- a change a trigger made because of another write, which the library cannot see to be related.
+
+Queued uploads are never set aside, nor do they wait for a row that was. And a write the server
+refused outright (`setAsideWith` is `null`) is checked on its retry as its first send was, so there
+your resolver, or the default `KeepLocal`, does decide.
 
 ## Conflicts
 

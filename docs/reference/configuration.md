@@ -128,8 +128,9 @@ From the samples: [SampleSupabaseClient.kt](https://github.com/nesfeder/supabase
 ### `autoSync`
 
 Whether the plugin sends queued writes by itself: with `true`, the default, when the session
-settles into a user with writes queued, when the network comes back, and, for a client without
-Auth, once when it opens with writes an earlier run left queued. `false` stops those three, and you
+settles into a user with writes queued, when the network comes back, after a growing wait when a
+send failed for a reason that may pass, and, for a client without
+Auth, once when it opens with writes an earlier run left queued. `false` stops those four, and you
 call `syncPendingMutations()` yourself; a write queued behind another is still sent as before
 ([When the library sends by itself](../behaviors/sync.md#when-the-library-sends-by-itself)).
 
@@ -142,7 +143,9 @@ counted 30 seconds or more after the last. It counts a PostgREST error with a SQ
 or on a `401` for a role that may not write, and never one that names the server's own state: a lost
 connection, a lock, a statement timeout, a full disk, a gateway's page
 ([Writes set aside](../behaviors/failures.md#writes-set-aside)). Turn it on only in an app that
-shows the rejected list and offers a retry, since that is where the writes go.
+shows the rejected list and offers a retry, since that is where the writes go, along with later
+writes to the same rows, and in one that shows `conflictedMutations()` when it names a version
+column, since a retried write whose row changed meanwhile waits there.
 
 ### `identityFromAccessToken`
 
