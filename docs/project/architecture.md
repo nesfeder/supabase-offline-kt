@@ -414,7 +414,9 @@ whenever anything of its user waits ahead of it, and only these passes send it; 
 would wait for the app with nothing to show for it. After a send that failed for a reason that may
 pass, the next pass runs, by itself with `autoSync`, 1 s after it ended, doubling up to 60 s, with up
 to a quarter more by chance, and at least as long as a `Retry-After` the server sent, up to an hour. A
-pass that finds nothing queued asks for no other. The session settling and the network coming back end that wait at once and start it
+pass that finds nothing queued asks for no other. A pass reads the queue again at its end, until
+nothing was queued meanwhile, and one that meets another sender's write in flight waits for it and
+runs again, unless that send failed: then the wait above comes first. The session settling and the network coming back end that wait at once and start it
 again from 1 s, but never before a `Retry-After` has passed. No
 automatic pass runs while network access is off. While the monitor says offline, an automatic pass
 still runs, since a monitor can be wrong, until one fails for want of a connection: after that, none

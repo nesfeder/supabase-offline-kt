@@ -25,7 +25,10 @@ From the samples: [OfflineTaskRepository.kt](https://github.com/nesfeder/supabas
 
 ## When the library sends by itself
 
-Passes are coalesced: at most one runs and one waits, however many triggers arrive.
+Passes are coalesced: at most one runs and one waits, however many triggers arrive. A pass ends when
+nothing it can send is queued, writes made while it ran included, or when something stops it. One
+that finds an earlier write being sent by your own sync waits for that and then goes on, so a write
+made meanwhile follows right after.
 
 | Trigger | Turned off by `autoSync = false` |
 | --- | --- |
@@ -184,7 +187,7 @@ gives the reason its last pass ended for. In Swift it is a `kind`, with the fail
 
 | Reason | Why the call returned | What remains |
 | --- | --- | --- |
-| `Completed` | It went through every write it found queued: each was sent, refused, parked or dropped | Only the writes queued while it ran |
+| `Completed` | It went through every write it found queued: each was sent, refused, parked or dropped | Only a write queued as it ended, which a pass of its own sends |
 | `NetworkUnavailable` | A write could not reach the server, got no answer in time, or was answered by something else, such as a filter's page | That write and those after it |
 | `ServerFailure(error)` | The server answered a write with a failure that may pass: a `5xx`, `408`, `429` or `401`, a schema cache miss, or a `403` or `409` while an earlier write is still queued. `error` has the status and code | That write and those after it |
 | `LocalFailure(error)` | A failure on the device: the local database failing, a request header the HTTP client refuses, or the pass canceled by something other than the caller or a clear | The writes it did not send |

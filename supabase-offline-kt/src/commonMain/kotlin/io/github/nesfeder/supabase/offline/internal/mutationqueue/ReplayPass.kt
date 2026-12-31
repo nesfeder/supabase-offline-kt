@@ -75,8 +75,14 @@ internal class ReplayPass(
     /**
      * One pass, as [MutationQueueReplayer.sync] describes it, without telling its listener: the
      * replayer does.
+     *
+     * @param sendFailed Told of the failure that stops the pass, while its write is still held.
      */
-    suspend fun run(table: String?, schema: String): SyncReport {
+    suspend fun run(
+        table: String?,
+        schema: String,
+        sendFailed: (Throwable) -> Unit = {},
+    ): SyncReport {
         if (networkAccess.isDisabled) {
             val remaining = remainingFor(currentIdentity(), table)
             return SyncReport(0, emptyList(), remaining, SyncStop.NetworkDisabled)
@@ -97,7 +103,9 @@ internal class ReplayPass(
         return coroutineScope {
             // Listed before it starts: a pass that holds a write is one a caller can wait out
             val pass =
-                async(start = CoroutineStart.LAZY) { runPass(table, schema, generation, progress) }
+                async(start = CoroutineStart.LAZY) {
+                    runPass(table, schema, generation, progress, sendFailed)
+                }
             activePasses.update { passes -> passes + pass }
             try {
                 pass.await()
@@ -115,12 +123,12 @@ internal class ReplayPass(
                         "A replay pass was canceled by something other than a clear " +
                             "(${cancellation::class.simpleName}); the queued writes stay queued"
                     }
+                    val failure =
+                        IllegalStateException("The replay pass was canceled", cancellation)
+                    sendFailed(failure)
                     progress.report(
                         remainingCount = remainingHeld(currentIdentity(), table),
-                        stop =
-                            SyncStop.TransientFailure(
-                                IllegalStateException("The replay pass was canceled", cancellation)
-                            ),
+                        stop = SyncStop.TransientFailure(failure),
                     )
                 }
             } finally {
@@ -236,16 +244,18 @@ internal class ReplayPass(
     }
 
     /**
-     * One pass, counting into [progress]. Reads the identity's queue once, then re-checks each
-     * mutation as it claims it. Canceled, it stops between mutations: a request already sent
-     * finishes and its answer is recorded, since a write the server applied but the queue kept
-     * would be sent again.
+     * One pass, counting into [progress]. Reads the identity's queue, re-checks each mutation as it
+     * claims it, and at the end reads what was queued meanwhile, until nothing was: a write made
+     * while an earlier one was on the wire found it in flight, and nothing else may ask for it.
+     * Canceled, it stops between mutations: a request already sent finishes and its answer is
+     * recorded, since a write the server applied but the queue kept would be sent again.
      */
     private suspend fun runPass(
         table: String?,
         schema: String,
         generation: Long,
         progress: PassProgress,
+        sendFailed: (Throwable) -> Unit,
     ): SyncReport {
         val pass = currentCoroutineContext().job
         val identity = currentIdentity()
@@ -253,7 +263,8 @@ internal class ReplayPass(
             engineLogger.warning { "The session's identity cannot be told; not replaying" }
             return SyncReport(0, emptyList(), remainingFor(null, table), SyncStop.IdentityUnknown)
         }
-        val queue = sendLock.withLock {
+        val queue = ArrayDeque<MutationRow>()
+        queue += sendLock.withLock {
             if (clearGeneration.value != generation)
                 return SyncReport(0, emptyList(), 0, SyncStop.LocalDataCleared)
             mutationQueue.retireUnneededSyncedMutations()
@@ -272,9 +283,13 @@ internal class ReplayPass(
         val tableApis = mutableMapOf<String, RemoteTable>()
         val syncedTables = mutableSetOf<String>()
         var stop: SyncStop? = null
+        var lastTaken = 0L
 
-        for (candidate in queue) {
+        while (true) {
             pass.ensureActive()
+            if (queue.isEmpty()) queue += queuedAfter(lastTaken, identity, table)
+            val candidate = queue.removeFirstOrNull() ?: break
+            lastTaken = candidate.id
             val mutation =
                 when (
                     val claim = sendLock.withLock {
@@ -321,9 +336,7 @@ internal class ReplayPass(
                                 ReplayOutcome.Stopped(localFailure)
                             }
                         sendLock.withLock {
-                            inFlight.update { sending -> sending - mutation.id }
-                            released = true
-                            outcome to
+                            val recorded =
                                 if (clearGeneration.value != generation) SyncStop.LocalDataCleared
                                 else
                                     recordOutcome(
@@ -333,6 +346,10 @@ internal class ReplayPass(
                                         syncedTables,
                                         progress.conflicted,
                                     )
+                            recorded?.failureOrNull()?.let(sendFailed)
+                            inFlight.update { sending -> sending - mutation.id }
+                            released = true
+                            outcome to recorded
                         }
                     }
                 } finally {
@@ -367,6 +384,21 @@ internal class ReplayPass(
             else "Sync complete: ${progress.syncedCount} mutations synced for $table"
         }
         return progress.report(remainingCount = remainingHeld(identity, table), stop = stop)
+    }
+
+    /**
+     * [identity]'s mutations queued after [lastTaken], the last a pass took. Read under [sendLock],
+     * with nothing of the pass's in flight: a write queued later than this gets a pass that finds
+     * the way free.
+     */
+    private suspend fun queuedAfter(
+        lastTaken: Long,
+        identity: QueueIdentity,
+        table: String?,
+    ): List<MutationRow> = sendLock.withLock {
+        mutationQueue.pendingMutationsOf(identity.storedValue, table).filter { row ->
+            row.id > lastTaken
+        }
     }
 
     /**

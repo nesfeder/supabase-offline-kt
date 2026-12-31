@@ -125,9 +125,9 @@ internal sealed interface SyncStop {
     data object SessionChanged : SyncStop
 
     /**
-     * The next write is being sent right now by the call that made it, so the pass stopped rather
-     * than send it twice or overtake it. That call asks for another pass when it lands with more
-     * pending.
+     * The next write is being sent right now by the call that made it or by another pass, so the
+     * pass stopped rather than send it twice or overtake it. Whoever ran it waits for that sender
+     * to let go, and runs another.
      */
     data object HeadInFlight : SyncStop
 
@@ -170,3 +170,11 @@ internal sealed interface SyncStop {
      */
     data object ListFull : SyncStop
 }
+
+/** The failure that stopped a pass for a reason that may pass, or `null` when none did. */
+internal fun SyncStop.failureOrNull(): Throwable? =
+    when (this) {
+        is SyncStop.TransientFailure -> cause
+        is SyncStop.HeldBehindEarlierMutations -> cause
+        else -> null
+    }

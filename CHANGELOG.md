@@ -78,6 +78,12 @@ All notable changes to this project are recorded in this file. The format follow
   `httpStatusOrNull()`. JSON, plain text and answers with no type are the server's, as before. A
   firewall that answers one write with a page every time now holds the queue at it, until the app
   discards it.
+- A write made while `syncPendingMutations()` had an earlier one on the wire waited for the next
+  trigger, for good when none came: the sync sent only what was queued when it began, and the
+  write's own pass ended at once behind it. It now goes right after the earlier one, in order, and
+  that sync's report counts it. A `syncPendingMutations()` call therefore returns once nothing it
+  can send is queued, writes made while it ran included. When the earlier send fails, neither is
+  sent before the wait it leaves.
 - No write is dropped to make room on the rejected or the conflicted list. While one is full, the
   next write it would take stays queued and the sync stops with `ListFull`.
 - A database that takes only reads, as Supabase makes one whose disk is full, no longer rejects

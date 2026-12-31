@@ -79,8 +79,11 @@ internal class MutationQueueReplayer(
     private val uploadSends: QueuedUploadSends? = null,
     /** Whether a write that keeps failing by its own fault is set aside. */
     private val setsAsideFailingWrites: Boolean = false,
-    /** Told of a write sent at once whose failure left it queued, so that it is tried again. */
-    private val sendFailed: (Exception) -> Unit = {},
+    /**
+     * Told of a failure that left a write queued, when the write was sent at once or by the app's
+     * sync, so that it is tried again.
+     */
+    private val sendFailed: (Throwable) -> Unit = {},
 ) {
 
     /** What the replay passes and the sends at the head share; see [SendState]. */
@@ -181,7 +184,8 @@ internal class MutationQueueReplayer(
      * head of the queue, waiting between them for that sender to let go: a pass until it ends, a
      * send at the head until its write is off the wire. So it returns once the queue is empty or a
      * pass stopped on something else, and its counts are its own passes'. Behind a pass sending N
-     * writes it runs one more pass, not one per write.
+     * writes it runs one more pass, not one per write. A failure that stops one is told to the
+     * listener for failed sends, as a write's own is, before the write is off the wire.
      *
      * @param table The table to replay, or `null` for every table.
      * @return What its passes synced and rejected, and what the last one left pending.
@@ -189,12 +193,19 @@ internal class MutationQueueReplayer(
     suspend fun syncWaitingOutOtherSenders(table: String? = null): SyncReport {
         var total: SyncReport? = null
         while (true) {
-            val report = sync(table = table)
+            val report =
+                replayPass.run(table, supabase.postgrest.config.defaultSchema, sendFailed).also {
+                    report ->
+                    passEnded(table, report)
+                }
             total = total?.followedBy(report) ?: report
             if (report.stop != SyncStop.HeadInFlight) return total
-            sendState.awaitOtherSenders()
+            awaitOtherSenders()
         }
     }
+
+    /** [SendState.awaitOtherSenders]. */
+    suspend fun awaitOtherSenders() = sendState.awaitOtherSenders()
 
     /**
      * Wipes local data with [clear] once no pass can send anything more: passes in flight are

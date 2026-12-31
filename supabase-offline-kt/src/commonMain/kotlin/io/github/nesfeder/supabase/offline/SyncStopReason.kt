@@ -21,7 +21,7 @@ public abstract class SyncStopReason internal constructor() {
     /**
      * The call went through every write it found queued: each was sent, refused, parked on the
      * conflicted list or dropped for the server's row. [SyncReport.remainingCount] counts only the
-     * writes queued while it ran.
+     * writes queued after its last look at the queue.
      */
     public data object Completed : SyncStopReason()
 

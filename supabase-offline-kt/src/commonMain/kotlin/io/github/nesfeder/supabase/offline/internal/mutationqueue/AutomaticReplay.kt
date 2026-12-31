@@ -18,7 +18,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
@@ -39,6 +38,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   write sent at once that such a failure left queued ([sendFailed]), ask for the next pass once
  *   the wait below is over, unless the monitor says offline by then: the network coming back asks
  *   then. A pass that finds nothing queued ends it, so an empty queue starts no timer.
+ * - **Behind another sender:** a pass that stops because the app's sync, or a write's own send, has
+ *   the head of the queue on the wire waits for it to let go and runs again, since that sender may
+ *   not send what was queued behind it. When that send failed, no pass runs before the wait below.
  * - **One failed attempt per offline period:** while the monitor says offline a pass still runs,
  *   because a monitor can be wrong; once one fails for want of a connection, no more run, and none
  *   grows the wait, until the network comes back, the session settles or the app syncs (each calls
@@ -71,6 +73,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   [NetworkStatus.OFFLINE].
  * @property retriesFailures Whether a failed send asks for the next pass by itself.
  * @property chance A number from 0 to 1, drawn for each wait: how much of the quarter it adds.
+ * @property awaitOtherSenders Waits for the sender a pass stopped at to let go.
  * @property pass Runs one replay pass.
  */
 internal class AutomaticReplay(
@@ -83,6 +86,7 @@ internal class AutomaticReplay(
     private val networkStatus: () -> NetworkStatus = { NetworkStatus.UNKNOWN },
     private val retriesFailures: Boolean = false,
     private val chance: () -> Double = { 0.0 },
+    private val awaitOtherSenders: suspend () -> Unit = {},
     private val pass: suspend () -> SyncReport,
 ) {
 
@@ -91,8 +95,11 @@ internal class AutomaticReplay(
     /** A reconnection or a settled session since the last pass began: it cuts a wait short. */
     private val edges = Channel<Unit>(Channel.CONFLATED)
 
-    /** The failure of the last write sent outside [pass], until a pass or a wait answers it. */
+    /** The failure of the last write sent outside [pass], until a wait answers it. */
     private val failures = Channel<Throwable>(Channel.CONFLATED)
+
+    /** Whether a write sent outside [pass] failed since the last pass began. */
+    private val otherSendFailed = AtomicBoolean(false)
 
     /**
      * Set when a pass made while the monitor said offline failed for want of a connection: no more
@@ -123,6 +130,7 @@ internal class AutomaticReplay(
      * at once.
      */
     fun sendFailed(cause: Throwable) {
+        otherSendFailed.store(true)
         if (!retriesFailures || isKnownOffline()) return
         failures.trySend(cause)
         worker.start()
@@ -150,16 +158,15 @@ internal class AutomaticReplay(
         while (true) {
             val failedSend =
                 select<Throwable?> {
-                    requests.onReceive { null }
+                    // First, so that a request made meanwhile does not go before its wait
                     failures.onReceive { cause -> cause }
+                    requests.onReceive { null }
                 }
             if (failedSend != null) {
                 backoff = waitOut(grown(backoff), retryAfterOf(failedSend))
                 if (!isKnownOffline()) requests.trySend(Unit)
                 continue
             }
-            // The pass about to run is the next try of a write that failed before it
-            failures.tryReceive()
             // The pass about to run answers any edge so far, and the wait starts over after it
             if (edges.tryReceive().isSuccess) {
                 backoff = Duration.ZERO
@@ -175,7 +182,14 @@ internal class AutomaticReplay(
                         false
                     }
                 }
+            otherSendFailed.store(false)
             val report = passOrNull()
+            if (report?.stop == SyncStop.HeadInFlight) {
+                awaitOtherSenders()
+                // A failure asked for its own wait above, or, with nothing to retry it, for none
+                if (!otherSendFailed.load()) requests.trySend(Unit)
+                continue
+            }
             // The monitor was right: wait for it, an edge or the app, and grow no wait meanwhile
             if (monitorSaysOffline && report?.failedForWantOfAConnection() == true) {
                 offlineAttemptFailed.store(true)
@@ -194,17 +208,56 @@ internal class AutomaticReplay(
 
     /**
      * Waits for [backoff] and a chance part of it, and at least for [serverAskedFor], which an edge
-     * does not cut short as it does the rest.
+     * does not cut short as it does the rest. A send that fails meanwhile with a `Retry-After` of
+     * its own starts the server's part again with it.
      *
      * @return the backoff the next failure grows: none after an edge.
      */
     private suspend fun waitOut(backoff: Duration, serverAskedFor: Duration?): Duration {
         val chancePart = backoff * CHANCE_SHARE * chance()
-        if (serverAskedFor != null) delay(serverAskedFor)
-        val rest = maxOf(backoff - (serverAskedFor ?: Duration.ZERO), Duration.ZERO) + chancePart
-        if (rest == Duration.ZERO) return backoff
-        val cut = withTimeoutOrNull(rest) { edges.receive() } != null
-        return if (cut) Duration.ZERO else backoff
+        var asked = serverAskedFor
+        while (true) {
+            val askedAgain = asked?.let { wait -> withTimeoutOrNull(wait) { nextRetryAfter() } }
+            if (askedAgain != null) {
+                asked = askedAgain
+                continue
+            }
+            val rest = maxOf(backoff - (asked ?: Duration.ZERO), Duration.ZERO) + chancePart
+            if (rest == Duration.ZERO) return backoff
+            when (val end = withTimeoutOrNull(rest) { edgeOrRetryAfter() }) {
+                null -> return backoff
+                WaitEnd.Edge -> return Duration.ZERO
+                is WaitEnd.AskedFor -> asked = end.wait
+            }
+        }
+    }
+
+    /** What ends the part of a wait that is not the server's. */
+    private sealed interface WaitEnd {
+        /** The network came back or the session settled. */
+        data object Edge : WaitEnd
+
+        /** The server asked another send to wait for [wait]. */
+        data class AskedFor(val wait: Duration) : WaitEnd
+    }
+
+    private suspend fun edgeOrRetryAfter(): WaitEnd {
+        while (true) {
+            select<WaitEnd?> {
+                    edges.onReceive { WaitEnd.Edge }
+                    failures.onReceive { cause -> retryAfterOf(cause)?.let(WaitEnd::AskedFor) }
+                }
+                ?.let { end ->
+                    return end
+                }
+        }
+    }
+
+    /** The wait the server asks for with the next send outside [pass] that fails with one. */
+    private suspend fun nextRetryAfter(): Duration {
+        while (true) retryAfterOf(failures.receive())?.let { asked ->
+            return asked
+        }
     }
 
     /** One pass's report, or `null` when it threw: logged, and waited out as a failure. */

@@ -456,6 +456,7 @@ internal class OfflineClient(
             networkStatus = { networkAccess.status },
             retriesFailures = autoSync,
             chance = Random::nextDouble,
+            awaitOtherSenders = { mutationQueueReplayer.awaitOtherSenders() },
         ) {
             mutationQueueReplayer.sync()
         }
@@ -949,11 +950,6 @@ internal class OfflineClient(
             // The app's own attempt: the library may try once more by itself while offline
             automaticReplay.allowAnOfflineAttempt()
             val report = mutationQueueReplayer.syncWaitingOutOtherSenders(table)
-            when (val stop = report.stop) {
-                is SyncStop.TransientFailure -> automaticReplay.sendFailed(stop.cause)
-                is SyncStop.HeldBehindEarlierMutations -> automaticReplay.sendFailed(stop.cause)
-                else -> Unit
-            }
             // A pass that could not tell whose queue it was counted every user's: count the shown
             val remaining =
                 when (report.stop) {
