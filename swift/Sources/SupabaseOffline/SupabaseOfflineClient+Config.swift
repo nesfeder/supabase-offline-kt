@@ -84,8 +84,9 @@ extension SupabaseOfflineClient {
 
         /// Whether queued writes are sent by themselves when the network comes back, and again, after a
         /// wait that grows to about a minute, when a send failed for a reason that may pass. An insert
-        /// without its key whose answer was lost is not sent again by that wait, since the server may
-        /// have the row and would add it again: give inserts an id made on the device.
+        /// without its key whose answer was lost, or did not say whether the write ran, is not sent
+        /// again by that wait, since the server may have the row and would add it again: give inserts
+        /// an id made on the device.
         public var autoSync: Bool
 
         /// Each table's primary-key columns, by table name; a table not named here has the key `id`.

@@ -75,10 +75,12 @@ when the client closes. With nothing queued no timer runs. It needs `autoSync`, 
 process does: the system may stop an app in the background.
 
 This timer does not send again an insert, or an upsert, that has a row without its key and may
-already have arrived: its answer was lost, and the server would make the row a second time. Such a
-write waits, with those behind it, for one of the triggers below, each of which sends it once more.
-One that certainly never arrived (no connection was made, or the database failed the statement) is
-tried again as any other. [Give inserts an id made on the device](mutations.md#upserts-and-ids), and
+already have arrived: one whose answer was lost, or did not say whether the write ran, since the
+server would make the row a second time. Such a write waits, with those behind it, for one of the
+triggers below, each of which sends it once more. One that certainly did not run is tried again as
+any other: no connection was made, or the answer was a `429`, a refused token (`PGRST301`,
+`PGRST303`), a request PostgREST never gave the database (`PGRST000`, `PGRST002`, `PGRST003`), a
+database that takes only reads (`25006`), or a statement the database failed. [Give inserts an id made on the device](mutations.md#upserts-and-ids), and
 none of this applies.
 
 Other things ask for a pass too: the network coming back, the session settling anew (a sign-in, or Auth refreshing the token), a write

@@ -58,8 +58,8 @@ All notable changes to this project are recorded in this file. The format follow
   never before a `Retry-After`. Until now a write whose send failed on a connection that stayed up
   waited for another write, a network change, a new session or the app's own sync. Nothing runs
   while the monitor says offline or nothing is queued, and `autoSync = false` keeps it off. An insert
-  or an upsert with a row that lacks its key, whose answer was lost, is not sent again this way, since
-  the server may have the row and would make another: it waits for what sent it in 0.4.0. Give
+  or an upsert with a row that lacks its key, whose answer was lost, or did not say whether the write
+  ran, is not sent again this way, since the server may have the row and would make another: it waits for what sent it in 0.4.0. Give
   inserts an id made on the device. A test on
   virtual time whose server never recovers no longer becomes idle: advance the time by an amount.
 - Dismissing an entry of the rejected or the conflicted list asks for a pass when writes are queued.

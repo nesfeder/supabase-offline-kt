@@ -8,7 +8,6 @@ import io.github.jan.supabase.postgrest.exception.PostgrestRestException
 import io.github.jan.supabase.storage.StorageRestException
 import io.github.nesfeder.supabase.offline.SyncFailedException
 import io.github.nesfeder.supabase.offline.SyncStopReason
-import io.github.nesfeder.supabase.offline.internal.POSTGREST_DID_NOT_RUN_CODES
 import io.github.nesfeder.supabase.offline.internal.SCHEMA_CACHE_MISS_CODES
 import io.github.nesfeder.supabase.offline.internal.db.MutationRow
 import io.github.nesfeder.supabase.offline.internal.httpStatusOrNull
@@ -19,6 +18,7 @@ import io.github.nesfeder.supabase.offline.internal.isWritesOwnFault
 import io.github.nesfeder.supabase.offline.internal.logging.EngineLogger
 import io.github.nesfeder.supabase.offline.internal.postgrest.SendOutcome
 import io.github.nesfeder.supabase.offline.internal.postgrestCodeOrNull
+import io.github.nesfeder.supabase.offline.internal.saysWriteDidNotRun
 import io.github.nesfeder.supabase.offline.internal.storage.isQueuedUpload
 import io.github.nesfeder.supabase.offline.internal.storageStatusOrNull
 import io.ktor.client.plugins.ResponseException
@@ -109,17 +109,14 @@ private fun Throwable.isIllegalHeader(): Boolean =
 
 /**
  * Whether this failed send provably did not apply its write. It did not when no attempt reached the
- * server, when the session's token could not be refreshed (thrown before the request is built),
- * when PostgREST itself answered that it could not reach the database, or when the database failed
- * the statement itself, which undoes it ([isWritesOwnFault]).
+ * server, when the session's token could not be refreshed (thrown before the request is built), or
+ * when the answer says the write did not run ([saysWriteDidNotRun]). An answer speaks for its own
+ * attempt alone, so it proves nothing once an earlier attempt of the same send may have arrived.
  */
 internal fun SendOutcome.Failed.provesWriteNotApplied(): Boolean =
     neverReachedServer ||
         thrown is TokenExpiredException ||
-        thrown.isWritesOwnFault() ||
-        thrown.postgrestCodeOrNull().let { code ->
-            code in POSTGREST_DID_NOT_RUN_CODES || code in SCHEMA_CACHE_MISS_CODES
-        }
+        !earlierAttemptMayHaveArrived && thrown.saysWriteDidNotRun()
 
 /**
  * Where a replay request's [failure] leaves [mutation], sent as [identity]: kept for a later pass,

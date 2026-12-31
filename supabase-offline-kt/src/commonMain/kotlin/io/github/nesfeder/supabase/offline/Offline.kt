@@ -665,15 +665,16 @@ public interface Offline : SupabasePlugin<Offline.Config> {
          * a write again by itself after a send that failed for a reason that may pass: after about
          * a second, then twice as long each time, up to about a minute, and never before a server's
          * `Retry-After`; not while the monitor says offline, and not once nothing waits. An insert
-         * without its key whose answer was lost waits for one of the others, since the server may
-         * have it and would add it again: give inserts an id made on the device. The first two end
-         * at once any wait a failed pass left before the next, though never before a server's
-         * `Retry-After` has passed. `false` stops all of it; the app then calls
-         * [syncPendingMutations] itself. Either way, a write queued behind an earlier one of the
-         * same user is sent by itself once that one is, as is what a sent, refused or discarded
-         * write leaves queued, and a retried rejection: a write made online would otherwise wait
-         * for the app with nothing to show for it. While the monitor says offline, the library
-         * makes one failed attempt by itself, then waits for the network, the session or the app.
+         * without its key whose answer was lost, or did not say whether the write ran, waits for
+         * one of the others, since the server may have it and would add it again: give inserts an
+         * id made on the device. The first two end at once any wait a failed pass left before the
+         * next, though never before a server's `Retry-After` has passed. `false` stops all of it;
+         * the app then calls [syncPendingMutations] itself. Either way, a write queued behind an
+         * earlier one of the same user is sent by itself once that one is, as is what a sent,
+         * refused or discarded write leaves queued, and a retried rejection: a write made online
+         * would otherwise wait for the app with nothing to show for it. While the monitor says
+         * offline, the library makes one failed attempt by itself, then waits for the network, the
+         * session or the app.
          */
         public var autoSync: Boolean = true
 

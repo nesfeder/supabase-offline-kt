@@ -101,11 +101,11 @@ internal fun Throwable.postgrestCodeOrNull(): String? {
 internal val MAY_PASS_LATER_STATUSES: Set<Int> = setOf(408, 429, 502, 503, 504, 520, 522, 524)
 
 /**
- * PostgREST's `503` codes for a request it answered without reaching the database (PGRST000) or
- * before its schema cache loaded (PGRST002). Not PGRST001: the database connection broke during the
- * request, which may have committed.
+ * PostgREST's codes for a request it answered without reaching the database (PGRST000), before its
+ * schema cache loaded (PGRST002), or after no pooled connection came free in time (PGRST003). Not
+ * PGRST001: the database connection broke during the request, which may have committed.
  */
-internal val POSTGREST_DID_NOT_RUN_CODES: Set<String> = setOf("PGRST000", "PGRST002")
+private val POSTGREST_DID_NOT_RUN_CODES: Set<String> = setOf("PGRST000", "PGRST002", "PGRST003")
 
 /**
  * PostgREST's codes for a table (PGRST205) or column (PGRST204) its schema cache does not know: the
@@ -120,7 +120,7 @@ internal val SCHEMA_CACHE_MISS_CODES: Set<String> = setOf("PGRST204", "PGRST205"
  * clock runs behind the server's sends a token the server holds expired; a later send carries a
  * refreshed one.
  */
-internal val REFUSED_TOKEN_CODES: Set<String> = setOf("PGRST301", "PGRST303")
+private val REFUSED_TOKEN_CODES: Set<String> = setOf("PGRST301", "PGRST303")
 
 /**
  * The SQLSTATE of a write to a database that takes only reads (`read_only_sql_transaction`), as
@@ -144,7 +144,27 @@ internal fun Throwable.mayPassWhenSentAgain(): Boolean {
         status == HTTP_UNAUTHORIZED && code in REFUSED_TOKEN_CODES
 }
 
+/**
+ * Whether this answer says the write did not run: a `429`, whoever sent it, since it turned the
+ * request away; a token refused before anything ran ([REFUSED_TOKEN_CODES]); a request PostgREST
+ * never gave the database ([POSTGREST_DID_NOT_RUN_CODES], [SCHEMA_CACHE_MISS_CODES]); and a
+ * statement the database refused, as one that takes only reads ([READ_ONLY_DATABASE_SQLSTATE]), or
+ * failed, which undoes it ([isWritesOwnFault]).
+ */
+internal fun Throwable.saysWriteDidNotRun(): Boolean {
+    val status = httpStatusOrNull()
+    val code = postgrestCodeOrNull()
+    return status == HTTP_TOO_MANY_REQUESTS ||
+        status == HTTP_UNAUTHORIZED && code in REFUSED_TOKEN_CODES ||
+        code == READ_ONLY_DATABASE_SQLSTATE ||
+        code in POSTGREST_DID_NOT_RUN_CODES ||
+        code in SCHEMA_CACHE_MISS_CODES ||
+        isWritesOwnFault()
+}
+
 private const val HTTP_UNAUTHORIZED = 401
+
+private const val HTTP_TOO_MANY_REQUESTS = 429
 
 /**
  * The SQLSTATE classes that name the server's state rather than the statement: the connection, an

@@ -15,8 +15,13 @@ import io.github.nesfeder.supabase.offline.testdoubles.RecordingPostgrestServer.
 import io.github.nesfeder.supabase.offline.testdoubles.RecordingPostgrestServer.Companion.postgrestError
 import io.github.nesfeder.supabase.offline.testdoubles.newTestOfflineClient
 import io.github.nesfeder.supabase.offline.testdoubles.newTestSupabaseClient
+import io.ktor.client.engine.mock.MockRequestHandleScope
+import io.ktor.client.engine.mock.respond
 import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -182,6 +187,90 @@ class InsertWithoutItsKeyTest {
             // Then
             assertEquals(3 to 0, rig.endedWith(), "reaches the server: $reachesServer")
         }
+
+        // Given — a server that turns the first send away, asking for a wait
+        val rig = rig()
+        rig.server.answer = {
+            if (rig.sends("a") > 1) okJson("[]")
+            else
+                respond(
+                    "slow down",
+                    HttpStatusCode.TooManyRequests,
+                    headersOf(HttpHeaders.RetryAfter, "90"),
+                )
+        }
+
+        // When
+        rig.client.from(TABLE).insert(titled("a"), MutationStrategy.QueueFirst)
+        pass(89.seconds)
+        val sendsWithinTheWait = rig.sends("a")
+        pass(30.seconds)
+
+        // Then — sent again once the wait is over
+        val ended = rig.endedWith()
+        assertEquals(1, sendsWithinTheWait)
+        assertEquals(2 to 0, ended)
+    }
+
+    @Test
+    fun one_whose_token_was_refused_is_tried_again() = runTest {
+        for (code in listOf("PGRST301", "PGRST303")) {
+            assertEquals(
+                3 to 0,
+                sentAfterTwo { postgrestError(HttpStatusCode.Unauthorized, code = code) },
+                code,
+            )
+        }
+    }
+
+    @Test
+    fun one_that_got_no_pooled_connection_is_tried_again() = runTest {
+        assertEquals(
+            3 to 0,
+            sentAfterTwo { postgrestError(HttpStatusCode.GatewayTimeout, code = "PGRST003") },
+        )
+    }
+
+    @Test
+    fun one_a_read_only_database_refused_is_tried_again() = runTest {
+        assertEquals(
+            3 to 0,
+            sentAfterTwo { postgrestError(HttpStatusCode.MethodNotAllowed, code = "25006") },
+        )
+    }
+
+    @Test
+    fun one_whose_answer_does_not_say_whether_it_ran_is_not_sent_again_by_the_timer() = runTest {
+        val unavailable = HttpStatusCode.ServiceUnavailable
+        for (code in listOf("PGRST001", "08006", "57P01")) {
+            assertEquals(1 to 1, sentAfterTwo { postgrestError(unavailable, code = code) }, code)
+        }
+        for (status in listOf(408, 502, 503, 504)) {
+            assertEquals(
+                1 to 1,
+                sentAfterTwo { respond("", HttpStatusCode.fromValue(status)) },
+                "$status",
+            )
+        }
+        val page = headersOf(HttpHeaders.ContentType, "text/html")
+        assertEquals(
+            1 to 1,
+            sentAfterTwo { respond("<html></html>", HttpStatusCode.Forbidden, page) },
+        )
+    }
+
+    /**
+     * How many times an insert was sent in a minute, and how many writes wait, when [answer] meets
+     * its first two sends and the server takes the next.
+     */
+    private suspend fun TestScope.sentAfterTwo(
+        answer: MockRequestHandleScope.() -> HttpResponseData
+    ): Pair<Int, Int> {
+        val rig = rig()
+        rig.server.answer = { if (rig.sends("a") > 2) okJson("[]") else answer() }
+        rig.client.from(TABLE).insert(titled("a"), MutationStrategy.QueueFirst)
+        pass(1.minutes)
+        return rig.endedWith()
     }
 
     @Test
