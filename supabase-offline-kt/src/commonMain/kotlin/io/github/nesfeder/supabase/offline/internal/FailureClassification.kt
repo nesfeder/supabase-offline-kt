@@ -7,6 +7,7 @@ import io.github.jan.supabase.postgrest.exception.PostgrestRestException
 import io.github.jan.supabase.storage.StorageRestException
 import io.github.nesfeder.supabase.offline.NetworkDisabledException
 import io.github.nesfeder.supabase.offline.SyncFailedException
+import io.github.nesfeder.supabase.offline.UnrecognizedResponseException
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.network.sockets.SocketTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
@@ -134,9 +135,10 @@ internal fun Int.isPermanentMutationFailureStatus(): Boolean {
 }
 
 /**
- * Whether this failure is the network's rather than the server's: a timeout, an [IOException] or a
- * [NetworkDisabledException], here or in a cause. A cancellation, or anything carrying an HTTP
- * status, never is. Read fallback, write queueing and replay all decide on it.
+ * Whether this failure is the network's rather than the server's: a timeout, an [IOException], a
+ * [NetworkDisabledException] or an [UnrecognizedResponseException], here or in a cause. A
+ * cancellation, or anything carrying an HTTP status, never is. Read fallback, write queueing and
+ * replay all decide on it.
  */
 internal fun Throwable.isNetworkOrConnectivityFailure(): Boolean {
     // Cancellation is never treated as a network error.
@@ -151,6 +153,8 @@ internal fun Throwable.isNetworkOrConnectivityFailure(): Boolean {
             is CancellationException -> return false
             // The app turned network access off: offline, as far as reads and writes go
             is NetworkDisabledException -> return true
+            // Something on the way answered in the server's place: the server was not reached
+            is UnrecognizedResponseException -> return true
             is SyncFailedException -> return current.isConnectivityFailure
             is HttpRequestTimeoutException -> return true
             is ConnectTimeoutException -> return true

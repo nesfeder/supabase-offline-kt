@@ -146,6 +146,8 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * @param request the request: the HTTP method, a count, filters on the result.
      * @return the server's response.
      * @throws OfflineClientClosedException when the client is closed.
+     * @throws UnrecognizedResponseException when a success is not JSON, nor a type the request
+     *   accepts: a captive portal's page, not the function's result.
      * @throws IllegalStateException when [Postgrest] is not installed.
      */
     @Throws(Throwable::class)
@@ -163,6 +165,8 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * @param request the request: the HTTP method, a count, filters on the result.
      * @return the server's response.
      * @throws OfflineClientClosedException when the client is closed.
+     * @throws UnrecognizedResponseException when a success is not JSON, nor a type the request
+     *   accepts: a captive portal's page, not the function's result.
      * @throws IllegalStateException when [Postgrest] is not installed.
      */
     @Throws(Throwable::class)

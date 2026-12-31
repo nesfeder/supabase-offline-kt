@@ -71,8 +71,11 @@ class TestValuesTest {
         val notQueueable = mutationNotQueueableException(cause = offline, message = "not queued")
         val disabled = networkDisabledException("switched off")
         val closed = offlineClientClosedException()
+        val page = unrecognizedResponseException("text/html")
 
         // Then
+        assertEquals("text/html", page.contentType)
+        assertTrue(page.isNetworkOrConnectivityFailure())
         assertEquals("nothing cached", miss.message)
         assertEquals("not queued", notQueueable.message)
         assertSame(offline, notQueueable.cause)

@@ -60,6 +60,25 @@ public class NetworkDisabledException internal constructor(message: String) :
     OfflineException(message, null)
 
 /**
+ * A write, or an [Offline.rpc], was answered with a success that is not the server's: a page from
+ * something between the device and the server, such as a captive portal or a content filter. What
+ * the server made of the request is not known, and most likely it never got it.
+ *
+ * It counts as a connectivity failure, so [isNetworkOrConnectivityFailure] is `true` for it and
+ * [httpStatusOrNull] `null`: a write the mutation queue can hold stays queued instead, and is sent
+ * again. A [MutationStrategy.OnlineOnly] write, an RPC and a Storage write that is not queued throw
+ * it.
+ *
+ * @property contentType the media type of the answer, without its parameters; `null` when it had
+ *   none that could be read. Nothing else of the answer is kept.
+ */
+public class UnrecognizedResponseException internal constructor(public val contentType: String?) :
+    OfflineException(
+        "The answer to this request is not the server's (its type is ${contentType ?: "missing"})",
+        null,
+    )
+
+/**
  * Why a sync pass stopped with writes still queued, as [SyncStatus.lastSyncError] reports it: the
  * network could not be reached, the server answered with a failure that may pass (a `5xx`, `408`,
  * `429` or `401`, or PostgREST's schema cache not yet knowing the table or a column), or a local

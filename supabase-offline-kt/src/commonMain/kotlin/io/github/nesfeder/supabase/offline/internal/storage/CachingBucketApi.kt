@@ -1234,7 +1234,7 @@ internal class CachingBucketApi(
     override suspend fun changePublicStatusTo(public: Boolean): Unit =
         operationGate.cancellableCall(backgroundScope) {
             networkAccess.ensureEnabled()
-            delegate.changePublicStatusTo(public)
+            refusingPages { delegate.changePublicStatusTo(public) }
         }
 
     // The CDN's copy, not the object: no copy on the device is stale after it
@@ -1242,7 +1242,7 @@ internal class CachingBucketApi(
         operationGate.cancellableCall(backgroundScope) {
             requireSendable(path)
             networkAccess.ensureEnabled()
-            delegate.purgeCache(path, options)
+            refusingPages { delegate.purgeCache(path, options) }
         }
 
     /**
@@ -1311,7 +1311,7 @@ internal class CachingBucketApi(
             networkAccess.ensureEnabled()
             val result =
                 try {
-                    write()
+                    refusingPages(write)
                 } catch (failure: Exception) {
                     if (failure is CancellationException || failure.mayHaveReachedTheServer())
                         withContext(NonCancellable) { uncertain() }

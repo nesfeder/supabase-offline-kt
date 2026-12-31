@@ -81,15 +81,15 @@ public interface OfflineBucketApi : BucketApi {
      * Under [MutationStrategy.QueueIfOffline] the bytes are first kept on the device, beside the
      * file cache, and the upload queued; it is sent at once when nothing of the user is pending
      * ahead of it, and the result is [UploadOutcome.Applied] with Storage's response. Otherwise it
-     * waits and the result is [UploadOutcome.Queued]: no connection or no answer, an answer that
-     * says the request did not finish (a `408`, `429`, `502`, `503`, `504`, `520`, `522` or `524`),
-     * a token Storage refused, earlier writes still pending, network access turned off, or a
-     * session still restoring. A later pass sends it, and a refusal is kept on the rejected list
-     * ([OfflineStorage.rejectedUploads]) with its bytes, instead of being thrown. Sent at once and
-     * refused, or failing with another `5xx`, it is thrown and does not stay queued. While it waits
-     * it is listed by [OfflineStorage.pendingUploads], [cachedFile] and [ensureCachedFile] return
-     * its bytes on the device, and [Offline.discardPendingMutation] drops it. Once Storage holds
-     * the file, its bytes become the object's cached copy.
+     * waits and the result is [UploadOutcome.Queued]: no connection or no answer, a web page for an
+     * answer, an answer that says the request did not finish (a `408`, `429`, `502`, `503`, `504`,
+     * `520`, `522` or `524`), a token Storage refused, earlier writes still pending, network access
+     * turned off, or a session still restoring. A later pass sends it, and a refusal is kept on the
+     * rejected list ([OfflineStorage.rejectedUploads]) with its bytes, instead of being thrown.
+     * Sent at once and refused, or failing with another `5xx`, it is thrown and does not stay
+     * queued. While it waits it is listed by [OfflineStorage.pendingUploads], [cachedFile] and
+     * [ensureCachedFile] return its bytes on the device, and [Offline.discardPendingMutation] drops
+     * it. Once Storage holds the file, its bytes become the object's cached copy.
      *
      * Some uploads cannot be queued faithfully and are sent at once instead, as with
      * [MutationStrategy.OnlineOnly]: one whose [options] add an `httpOverride`, one on a bucket

@@ -44,6 +44,7 @@ supabase-kt's or the server's (`PostgrestRestException`, `RestException`, `HttpR
 | `CacheMissException` | A one-shot `CacheOnly` read found nothing it may serve, or any `CacheOnly` read asked for a shape the cache never holds. Nothing was sent. A live `CacheOnly` read of a query that is not cached emits `null` rows, or only the queued writes it admits, instead |
 | `MutationNotQueueableException` | A write the queue cannot hold could not be sent for want of a connection. Its `cause` is that failure, so it counts as a connectivity failure |
 | `NetworkDisabledException` | A request that must reach the server was made after `disableNetwork()`. It counts as a connectivity failure |
+| `UnrecognizedResponseException` | An `OnlineOnly` write, an `rpc` or a Storage write that is not queued was answered with a success that is not the server's, such as a captive portal's page. It counts as a connectivity failure, and carries the answer's `contentType` only |
 | `SyncFailedException` | Why a sync pass stopped with writes still queued, as `syncStatus.value.lastSyncError` says. It is never thrown; it carries `httpStatus` and `code` only |
 
 Every call on a closed client throws `OfflineClientClosedException`, and so does a call the
@@ -58,6 +59,7 @@ Match the type, not the message: another `IllegalStateException` can say nothing
 | supabase-kt's `PostgrestRestException` | The write was sent at once and the server refused it, with any answer but those that keep it queued (below). It does not stay queued |
 | `MutationNotQueueableException` | A write the queue cannot hold (a dry run, a filter it cannot record, another schema, an unknown user) could not be sent for want of a connection. Nothing was queued |
 | The connectivity failure itself | An `OnlineOnly` write could not be sent |
+| `UnrecognizedResponseException` | An `OnlineOnly` write was answered with a page, or anything else PostgREST does not answer a write with. A write the queue holds stays queued instead |
 | `NetworkDisabledException` | An `OnlineOnly` write was made while network access is off |
 | `IllegalArgumentException` | An UPDATE or DELETE named an empty pattern list, or an `in` element or group value holding `"` or `\` the server would read with its escapes; nothing was sent or queued |
 

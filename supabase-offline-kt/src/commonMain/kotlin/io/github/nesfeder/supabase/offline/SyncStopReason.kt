@@ -26,8 +26,9 @@ public abstract class SyncStopReason internal constructor() {
     public data object Completed : SyncStopReason()
 
     /**
-     * A write could not reach the server, or got no answer in time, so the call stopped there. It
-     * and the writes after it stay queued, and a later pass sends them once the network is back.
+     * A write could not reach the server, got no answer in time, or was answered by something else
+     * with a success, such as a captive portal's page, so the call stopped there. It and the writes
+     * after it stay queued, and a later pass sends them once the network is back.
      */
     public data object NetworkUnavailable : SyncStopReason()
 

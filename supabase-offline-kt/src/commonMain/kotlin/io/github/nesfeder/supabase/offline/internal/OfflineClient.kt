@@ -78,12 +78,14 @@ import io.github.nesfeder.supabase.offline.internal.postgrest.OfflineTable
 import io.github.nesfeder.supabase.offline.internal.postgrest.ResponseTrustPolicy
 import io.github.nesfeder.supabase.offline.internal.postgrest.decodeFilterOrNull
 import io.github.nesfeder.supabase.offline.internal.postgrest.encodeFilter
+import io.github.nesfeder.supabase.offline.internal.postgrest.installAcceptedTypesCheck
 import io.github.nesfeder.supabase.offline.internal.postgrest.installCommittedDryRunReport
 import io.github.nesfeder.supabase.offline.internal.postgrest.installDryRunCheck
 import io.github.nesfeder.supabase.offline.internal.postgrest.installReadShapeCheck
 import io.github.nesfeder.supabase.offline.internal.postgrest.installTransportFailureCapture
 import io.github.nesfeder.supabase.offline.internal.postgrest.readShapePostgrestOf
 import io.github.nesfeder.supabase.offline.internal.postgrest.refreshWakeUps
+import io.github.nesfeder.supabase.offline.internal.postgrest.sendingCall
 import io.github.nesfeder.supabase.offline.internal.realtime.ServerChangeFeed
 import io.github.nesfeder.supabase.offline.internal.realtime.WatchedTable
 import io.github.nesfeder.supabase.offline.internal.storage.CachingBucketApi
@@ -93,6 +95,7 @@ import io.github.nesfeder.supabase.offline.internal.storage.QueuedUploadWriter
 import io.github.nesfeder.supabase.offline.internal.storage.QueuedUploads
 import io.github.nesfeder.supabase.offline.internal.storage.StorageFileCache
 import io.github.nesfeder.supabase.offline.internal.storage.installDownloadStatusCheck
+import io.github.nesfeder.supabase.offline.internal.storage.installStorageAnswerCheck
 import io.github.nesfeder.supabase.offline.internal.storage.isQueuedUpload
 import io.github.nesfeder.supabase.offline.internal.storage.markFileUsed
 import io.github.nesfeder.supabase.offline.internal.storage.renderImagePathOf
@@ -527,7 +530,9 @@ internal class OfflineClient(
         supabaseClient.installDryRunCheck()
         supabaseClient.installReadShapeCheck()
         supabaseClient.installTransportFailureCapture()
+        supabaseClient.installAcceptedTypesCheck()
         supabaseClient.installDownloadStatusCheck()
+        supabaseClient.installStorageAnswerCheck()
         supabaseClient.installCommittedDryRunReport(::reportCommittedDryRunOnce)
         networkAccess.watchIn(
             clientScope,
@@ -613,7 +618,9 @@ internal class OfflineClient(
     ): PostgrestResult = operationGate.call {
         ensurePostgrestInstalled()
         networkAccess.ensureEnabled()
-        supabaseClient.sendUnlessClosing { supabaseClient.postgrest.rpc(function, request) }
+        sendingCall {
+            supabaseClient.sendUnlessClosing { supabaseClient.postgrest.rpc(function, request) }
+        }
     }
 
     override suspend fun rpc(
@@ -623,8 +630,10 @@ internal class OfflineClient(
     ): PostgrestResult = operationGate.call {
         ensurePostgrestInstalled()
         networkAccess.ensureEnabled()
-        supabaseClient.sendUnlessClosing {
-            supabaseClient.postgrest.rpc(function, parameters, request)
+        sendingCall {
+            supabaseClient.sendUnlessClosing {
+                supabaseClient.postgrest.rpc(function, parameters, request)
+            }
         }
     }
 

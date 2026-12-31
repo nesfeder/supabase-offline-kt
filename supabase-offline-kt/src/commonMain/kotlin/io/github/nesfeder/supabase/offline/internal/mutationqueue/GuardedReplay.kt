@@ -16,7 +16,10 @@ import io.github.nesfeder.supabase.offline.internal.mutationqueue.ReplayRequests
 import io.github.nesfeder.supabase.offline.internal.postgrest.RemoteTable
 import io.github.nesfeder.supabase.offline.internal.postgrest.RowMatch
 import io.github.nesfeder.supabase.offline.internal.postgrest.encodeFilter
+import io.github.nesfeder.supabase.offline.internal.postgrest.isRowArray
+import io.github.nesfeder.supabase.offline.internal.postgrest.notTheServersAnswer
 import io.github.nesfeder.supabase.offline.internal.postgrest.replayOnto
+import io.ktor.http.HttpHeaders
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
@@ -109,10 +112,15 @@ internal class GuardedReplay(
                 when (
                     val read =
                         attempts.attempt(mutation, identity, pass) {
-                            tableApi.select(readColumns) {
-                                replayOnto(this, guarded.keyFilter)
-                                limit(1)
-                            }
+                            val answer =
+                                tableApi.select(readColumns) {
+                                    replayOnto(this, guarded.keyFilter)
+                                    limit(1)
+                                }
+                            // Taken for no rows, a page or a blank body would read as the row gone
+                            if (!isRowArray(answer))
+                                throw notTheServersAnswer(answer.headers[HttpHeaders.ContentType])
+                            answer
                         }
                 ) {
                     is Attempt.Done -> returnedRowsOf(EngineJson, read.value.data).firstOrNull()

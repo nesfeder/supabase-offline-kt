@@ -84,7 +84,9 @@ internal class QueuedUploads(
                 ?: return UploadSend.Refused("has lost its file", MISSING_UPLOAD_FILE_REASON)
         return UploadSend.Ready {
             try {
-                bucket.upload(stored.path, bytes) { applyStoredOptions(stored) }
+                refusingPages {
+                    bucket.upload(stored.path, bytes) { applyStoredOptions(stored) }
+                }
             } catch (refusal: Exception) {
                 // A lost answer may have stored it, and Storage then refuses a second send of an
                 // upload that may not overwrite as a duplicate. Any object at the path is not

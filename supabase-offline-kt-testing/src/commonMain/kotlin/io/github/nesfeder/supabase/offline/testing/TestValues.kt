@@ -32,6 +32,7 @@ import io.github.nesfeder.supabase.offline.SyncFailedException
 import io.github.nesfeder.supabase.offline.SyncReport
 import io.github.nesfeder.supabase.offline.SyncStatus
 import io.github.nesfeder.supabase.offline.SyncStopReason
+import io.github.nesfeder.supabase.offline.UnrecognizedResponseException
 import io.github.nesfeder.supabase.offline.UploadOutcome
 import io.github.nesfeder.supabase.offline.fetchedAt
 import io.github.nesfeder.supabase.offline.hasPendingMutations
@@ -121,6 +122,17 @@ public fun mutationNotQueueableException(
 public fun networkDisabledException(
     message: String = "The library's network access is turned off"
 ): NetworkDisabledException = ValueConstructors.networkDisabledException(message)
+
+/**
+ * The failure of a write or an `rpc` answered with a success that is not the server's, such as a
+ * captive portal's page. `isNetworkOrConnectivityFailure()` is `true` for it.
+ *
+ * @param contentType the media type of the answer, or `null` for none.
+ */
+@OptIn(OfflineInternal::class)
+public fun unrecognizedResponseException(
+    contentType: String? = "text/html"
+): UnrecognizedResponseException = ValueConstructors.unrecognizedResponseException(contentType)
 
 /**
  * The failure of a call on a closed client, with the library's own message and no cause, as a test
