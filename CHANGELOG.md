@@ -13,8 +13,23 @@ All notable changes to this project are recorded in this file. The format follow
 
 ### Breaking
 
+- **An app that never dismisses refused writes stops sending once a user has 100 of them.** 0.4.0
+  silently dropped the oldest entry of a full rejected or conflicted list, and that person's write
+  with it, and went on. No entry is dropped now: while a list is full, the next write it would take
+  stays queued, and every later one of that user behind it. `SyncStatus.isHeldByFullList` says so,
+  and a sync's `stopReason` is `ListFull`; it is no failure, so `lastSyncError` stays `null`. Clear
+  the rejected list with `dismissRejectedMutation(id)` or `retryRejectedMutation(id)`, refused
+  uploads included, and the conflicted list with `resolveConflictedMutation(id, resolution)` or
+  `dismissConflictedMutation(id)`; what waited is then sent. An app that shows neither list has to
+  dismiss entries itself to go on as before. A list an update finds full holds the queue from its
+  next refusal on. The bound, 100 entries within 512 K characters, is now each user's own, where it
+  was every user's together, so one user's entries never hold another's queue.
+
 ### Added
 
+- `SyncStatus.isHeldByFullList`, in Kotlin and in Swift: whether the current user's queue waits for
+  room on the rejected or the conflicted list (see Breaking). Each testing artifact's `syncStatus`
+  has an overload that takes it; the existing overloads build `false`.
 - `MutationStrategy.QueueFirst`: a write returns `Queued` as soon as the device holds it, and the
   library sends it by itself. `QueueIfOffline`, still the default and unchanged, sends a write at the
   head of the queue before it returns, so on a connection that says it is up and carries nothing the
@@ -34,7 +49,7 @@ All notable changes to this project are recorded in this file. The format follow
 - `UnrecognizedResponseException`, thrown by an `OnlineOnly` write, an `rpc` or a Storage write whose
   success is not the server's (see Fixed). `isNetworkOrConnectivityFailure()` is `true` for it.
 - `SyncStopReason.ListFull`: a sync stopped at a write that the rejected or the conflicted list has
-  no room for (see Fixed). The Swift package's `SyncStopReason.Kind` has `listFull`.
+  no room for (see Breaking). The Swift package's `SyncStopReason.Kind` has `listFull`.
 
 ### Changed
 
@@ -42,17 +57,20 @@ All notable changes to this project are recorded in this file. The format follow
   itself, while the app runs: after 1 s, doubling to 60 s, with up to a quarter more by chance, and
   never before a `Retry-After`. Until now a write whose send failed on a connection that stayed up
   waited for another write, a network change, a new session or the app's own sync. Nothing runs
-  while the monitor says offline or nothing is queued, and `autoSync = false` keeps it off. A test on
+  while the monitor says offline or nothing is queued, and `autoSync = false` keeps it off. An insert
+  or an upsert with a row that lacks its key, whose answer was lost, is not sent again this way, since
+  the server may have the row and would make another: it waits for what sent it in 0.4.0. Give
+  inserts an id made on the device. A test on
   virtual time whose server never recovers no longer becomes idle: advance the time by an amount.
-- The rejected and the conflicted list no longer drop their oldest entry when full (see Fixed).
-  Dismissing an entry asks for a pass when writes are queued.
+- Dismissing an entry of the rejected or the conflicted list asks for a pass when writes are queued.
 - An entry of the rejected list set aside with `setAsideFailingWrites` is stored with one more
   optional field, `setAsideWith`. Entries already on a device read as before, as refused, and an
   earlier build reads past the field, treating such an entry as refused: it retries one alone, and
   drops the oldest to make room. The queue's `schema_cache_misses` column also counts such a
   write's own failures, in thousands, and marks one retried after being set aside with a million;
   an earlier build that opens the database reads that as misses past its bound, and would reject
-  such a write, to its list, at the next schema cache miss.
+  such a write, to its list, at the next schema cache miss. Its `send_unconfirmed` column now also
+  marks a write with a row that lacks its key, which an earlier build sends as if it were not marked.
 
 ### Deprecated
 
@@ -75,7 +93,8 @@ All notable changes to this project are recorded in this file. The format follow
   for good, with the sync reading `Completed`. A web page with a status that is not a success, and a
   redirect, now count as no answer for writes, uploads and reads: a queued write stays queued, one
   sent at once returns `Queued`, and otherwise the exception is a connectivity failure with no
-  `httpStatusOrNull()`. JSON, plain text and answers with no type are the server's, as before. A
+  `httpStatusOrNull()`. JSON, plain text and answers with no type are the server's, as before, and
+  so is a `413` or a `414` in any form, which is about this one request: it refuses the write. A
   firewall that answers one write with a page every time now holds the queue at it, until the app
   discards it.
 - A write made while `syncPendingMutations()` had an earlier one on the wire waited for the next
@@ -84,8 +103,7 @@ All notable changes to this project are recorded in this file. The format follow
   that sync's report counts it. A `syncPendingMutations()` call therefore returns once nothing it
   can send is queued, writes made while it ran included. When the earlier send fails, neither is
   sent before the wait it leaves.
-- No write is dropped to make room on the rejected or the conflicted list. While one is full, the
-  next write it would take stays queued and the sync stops with `ListFull`.
+- No write is dropped to make room on the rejected or the conflicted list (see Breaking).
 - A database that takes only reads, as Supabase makes one whose disk is full, no longer rejects
   every write sent meanwhile: PostgREST answers `405` with `25006`, which now keeps a write queued.
 - A Storage write answered with a success that is not JSON, or that names no type and does not start

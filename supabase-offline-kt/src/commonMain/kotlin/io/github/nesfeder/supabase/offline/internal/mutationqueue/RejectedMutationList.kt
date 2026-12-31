@@ -17,7 +17,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/** How many rejected mutations the list holds; a full one takes no more. */
+/** How many rejected mutations the list holds of one user; a full one takes no more of theirs. */
 internal const val MAX_REJECTED_MUTATIONS: Int = 100
 
 /**
@@ -29,15 +29,16 @@ internal const val MAX_REJECTED_BODY_CHARS: Int = 16 * 1024
 /** The longest server message, details or hint a rejected entry keeps, in characters. */
 internal const val MAX_REJECTED_TEXT_CHARS: Int = 4 * 1024
 
-/** The most characters the whole rejected list may take. */
+/** The most characters one user's entries may take on the rejected list. */
 internal const val MAX_REJECTED_LIST_CHARS: Int = 512 * 1024
 
 /**
- * How many set-aside entries the list holds, so half of it stays for the writes the server refuses.
+ * How many set-aside entries the list holds of one user, so half of their room stays for the writes
+ * the server refuses.
  */
 internal const val MAX_SET_ASIDE_MUTATIONS: Int = MAX_REJECTED_MUTATIONS / 2
 
-/** The most characters the set-aside entries may take, half the list's. */
+/** The most characters one user's set-aside entries may take, half of their room. */
 internal const val MAX_SET_ASIDE_CHARS: Int = MAX_REJECTED_LIST_CHARS / 2
 
 /** Version written into every reserved row, so a later format can recognize this one. */
@@ -98,7 +99,7 @@ internal data class StoredRejection(
     val defaultToNull: Boolean? = null,
     val onConflict: String? = null,
     val ignoreDuplicates: Boolean? = null,
-    val owner: String? = null,
+    override val owner: String? = null,
     val baseVersion: String? = null,
     val baseJson: String? = null,
     val rejectedAtMs: Long,
@@ -162,6 +163,7 @@ internal class RejectedMutationList(
     nowMillis: () -> Long,
     logger: EngineLogger,
     entrySerializer: KSerializer<StoredRejection> = StoredRejection.serializer(),
+    roomMade: () -> Unit = {},
 ) :
     BoundedReservedList<StoredRejection, StoredRejectionList>(
         queryCacheDao = queryCacheDao,
@@ -171,6 +173,7 @@ internal class RejectedMutationList(
         cacheKey = REJECTED_MUTATIONS_CACHE_KEY,
         listSerializer = StoredRejectionList.serializer(),
         entrySerializer = entrySerializer,
+        roomMade = roomMade,
     ) {
 
     /**
@@ -222,25 +225,22 @@ internal class RejectedMutationList(
 
     /**
      * The rejected-list row with the set-aside [entries] added, in their order, or `null` when it
-     * cannot keep them whole: one's body is too long to keep, the list is full, or the set-aside
-     * entries would take more than their share. Caller holds the queue lock, and writes the row as
-     * [rejectedRowWith]'s.
+     * cannot keep them whole: one's body is too long to keep, the list is full, or their owner's
+     * set-aside entries would take more than their share. Caller holds the queue lock, and writes
+     * the row as [rejectedRowWith]'s.
      */
     suspend fun setAsideRowWith(
         entries: List<StoredRejection>
     ): Pair<CachedQueryRow, MeasuredRejectionList>? {
         if (entries.any { entry -> entry.bodyJson.length > MAX_REJECTED_BODY_CHARS }) return null
         val (row, list) = rowWith(entries) ?: return null
-        var count = 0
-        var characters = 0
-        list.entries.forEachIndexed { index, entry ->
-            if (entry.setAsideWith != null) {
-                count++
-                characters += list.entrySizes[index]
+        val owners = entries.mapTo(HashSet()) { entry -> entry.owner }
+        val isOver = owners.any { owner ->
+            list.isOver(MAX_SET_ASIDE_MUTATIONS, MAX_SET_ASIDE_CHARS) { entry ->
+                entry.setAsideWith != null && entry.owner == owner
             }
         }
-        if (count > MAX_SET_ASIDE_MUTATIONS || characters > MAX_SET_ASIDE_CHARS) return null
-        return row to list
+        return if (isOver) null else row to list
     }
 
     /**

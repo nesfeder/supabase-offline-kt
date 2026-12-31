@@ -348,11 +348,11 @@ listed, counted, discarded, dismissed or retried: their ids are inert.
 id `MutationOutcome.Queued` carried, and a write the server later refuses keeps it on the rejected
 list. Writes are sent in id order, not `createdAt` order.
 
-**The rejected list's bounds.** It holds at most 100 entries of every user together, within
+**The rejected list's bounds.** It holds at most 100 entries of each user, within
 512 K characters. A body longer than 16 K characters is not kept (its length is), so that entry has
 `isRetryable = false`; the server's message, details and hint are kept to 4 K characters each.
 No entry goes to make room: while the list is full, the next write it would take stays queued and the
-pass stops with `ListFull`, so an app lets its user dismiss or retry each entry. The conflicted list
+pass stops with `ListFull`, which `SyncStatus.isHeldByFullList` shows, so an app lets its user dismiss or retry each entry. The conflicted list
 is bounded the same way.
 
 ### Sync
@@ -443,6 +443,7 @@ one failed read never turns a trigger off.
 | `network: NetworkStatus` | Whether the library believes it can reach the network. Current as soon as `disableNetwork()` or `enableNetwork()` returns. |
 | `pendingMutationCount`, `rejectedMutationCount`, `conflictedMutationCount` | The current user's queued writes, rejected entries and conflicted entries. They follow each change to the queue shortly after it, read together, so a write moving between the queue and either list is counted in exactly one. A failed read of either is logged, and they follow the queue again after a wait that doubles up to about a minute. |
 | `isQueueCounted: Boolean` | Whether the three counts have been read from the queue: `false` in the value a client starts with, where they are `0` for want of a count, and `true` from the first counted value on, the last value at `close()` included. |
+| `isHeldByFullList: Boolean` | Whether a queued write of the current user, and those behind it, wait for room on the rejected or the conflicted list. Set by the pass that found none, in memory, so a new client's first pass sets it again; cleared when an entry leaves either list or the write leaves the queue. No failure, so `lastSyncError` does not carry it. |
 | `isSyncing` | Whether a pass is sending, started by the app or by the library; `false` while a pass waits for the session to settle. |
 | `lastSyncedAt: Instant?` | When a pass, or a write sent at once, last left the current user's queue empty, a pass over an already empty queue included, to the millisecond. Kept on the device with whose queue it was, in the `last_synced_at` reserved row: a new client carries it from its first counted value on; `clearLocalData()` and a drop of the cache for another identity take it back. |
 | `lastSyncError: SyncFailedException?` | The failure that last stopped a pass with writes queued: the server's `httpStatus` and `code`, or a failure the network or the device caused. Cleared when a later pass runs to the end or stops because the session changed user, when sending empties the queue, and when local data is cleared; a pass stopped because the session is not ready, access is off or a write waits behind another table leaves it as it was. |

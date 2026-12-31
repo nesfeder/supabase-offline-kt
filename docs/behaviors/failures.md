@@ -90,10 +90,11 @@ read alike:
 
 | The answer | Taken as |
 | --- | --- |
-| A web page (`text/html`, XHTML) with a status that is not a success: `401`, `403`, `404`, `407`, `451`, `500`, `511` and any other but those in the last row | No answer: the write stays queued, `isNetworkOrConnectivityFailure()` is `true` and `httpStatusOrNull()` is `null` |
+| A web page (`text/html`, XHTML) with a status that is not a success: `401`, `403`, `404`, `407`, `451`, `500`, `511` and any other but those in the last two rows | No answer: the write stays queued, `isNetworkOrConnectivityFailure()` is `true` and `httpStatusOrNull()` is `null` |
 | A redirect (`3xx` but `304`), or a proxy asking for its own sign-in (`407`), that is not JSON | The same: neither PostgREST nor Storage sends one for a write |
 | JSON with an error status, whether PostgREST's, Auth's, Storage's or the gateway's in front of them | The server's: a `4xx` is a refusal |
 | Plain text, or no type, with an error status | The server's: a gateway refuses so |
+| `413` or `414`, a page or not | A refusal, whoever sent it: it is about the size of this one request, which meets it every time |
 | `408`, `429`, `502`, `503`, `504`, `520`, `522` or `524`, a page or not | The server's, for its status and `Retry-After`; the write stays queued |
 
 A firewall that answers one write with a page every time, for something in its text, say, therefore
@@ -111,7 +112,24 @@ other type is another's, and so is an answer that names no type and does not sta
 
 ## The rejected list
 
-It is kept on the device across restarts until each entry is dismissed or retried.
+**Upgrading from 0.4.0 or earlier: an app that never dismisses refused writes stops sending once a
+user has 100 of them.** Up to 0.4.0 a full list silently dropped its oldest entry for each new one,
+so the write was lost and the queue went on. Now nothing is dropped: while the list is full, the next
+write it would take stays queued with every later one of that user, on this device, until an entry
+leaves the list. `syncStatus` says so in `isHeldByFullList`, which is no failure, so `lastSyncError`
+stays `null`. To clear it, show the lists and let the user decide, or decide yourself:
+
+- `dismissRejectedMutation(id)` drops a refused write or upload for good, and
+  `retryRejectedMutation(id)` queues it again; `rejectedMutationList()` and
+  `storage.rejectedUploadList()` give the ids.
+- `resolveConflictedMutation(id, resolution)` settles a write on the conflicted list, which holds the
+  queue the same way, and `dismissConflictedMutation(id)` drops it; `conflictedMutationList()` gives
+  the ids.
+
+An app that shows neither list goes on as with 0.4.0, losing the same writes, by dismissing the oldest
+entry whenever `isHeldByFullList` is `true`. The library sends what waited as soon as there is room.
+
+The list is kept on the device across restarts until each entry is dismissed or retried.
 `rejectedMutations()` follows it as it changes, and `rejectedMutationList()` reads it once, as the
 flow's first list. Each entry is a `RejectedMutation`: the table, the operation, the rows' keys, the
 body, the server's answer as a `ServerError` (`status`, `code`, `message`, `details`, `hint`), and
@@ -143,17 +161,22 @@ Retry a write once its cause is fixed (a missing parent row, a policy): it rejoi
 end under a new id. A write that was guarded by a version column keeps its base, so its retry is
 checked against the server's row as its first send was: a row whose columns the write sets moved
 meanwhile is a conflict for your resolver, and one moved on other columns only is resent without
-asking ([Conflicts](#conflicts)); neither is an overwrite. Postgres puts the offending values in
+asking ([Conflicts](#conflicts)). With no resolver of your own the default, `KeepLocal`, settles that
+conflict: the retry **overwrites** what another device wrote to those columns since. Answer `Hold`
+to have both sides shown first. A write that was not guarded overwrites them too, asking nobody.
+Postgres puts the offending values in
 `details` (a duplicate key's value, for one), so show your own words rather than the raw fields.
 
-**Its bounds.** At most 100 entries of every user together, within 512 K characters. A body
+**Its bounds.** At most 100 entries of each user, within 512 K characters, so one user's entries
+never hold another's queue. A body
 longer than 16 K characters is not kept, so that entry cannot be retried (`isRetryable` is
 `false`); the server's message, details and hint are kept to 4 K characters each. A guarded
 write's base row (the columns it sets, as the device saw them) longer than 16 K characters is not
 kept either, logged at `WARNING`: the retry is guarded by its version alone, so any move of the
 row is a conflict for your resolver, with a base that holds only the version. No entry leaves the list
 to make room. While it is full, the next write it would take stays queued and holds the writes
-behind it, and a sync returns `ListFull`; a dismissal or a retry makes room, and the queue goes on.
+behind it, a sync returns `ListFull` and `syncStatus.isHeldByFullList` is `true`; a dismissal or a
+retry makes room, and the queue goes on.
 
 ### Writes set aside
 
@@ -183,7 +206,7 @@ A set-aside write is older than anything made since, and a retry does not let it
   neither is the default, which would keep the older write. A row that changed in other columns
   only takes the write.
 
-Set-aside entries take at most half of the list (50 entries, 256 K characters), and none is stored
+Set-aside entries take at most half of a user's room (50 entries, 256 K characters), and none is stored
 without its body. When a write and those that need it do not fit, all of them stay queued, and the
 write holds the queue as it does with the option off; so does a later write that would join them.
 

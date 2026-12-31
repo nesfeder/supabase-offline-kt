@@ -9,6 +9,7 @@ import io.github.nesfeder.supabase.offline.internal.EngineLimits
 import io.github.nesfeder.supabase.offline.internal.cache.CacheFreshness
 import io.github.nesfeder.supabase.offline.internal.cache.ShownQueueCounts
 import io.github.nesfeder.supabase.offline.internal.cache.TableWriteLocks
+import io.github.nesfeder.supabase.offline.internal.cache.conflictColumnsOf
 import io.github.nesfeder.supabase.offline.internal.cache.keyOf
 import io.github.nesfeder.supabase.offline.internal.db.CachedQueryRow
 import io.github.nesfeder.supabase.offline.internal.db.ChangeCounts
@@ -103,6 +104,13 @@ internal class MutationQueue(
     val versionColumns: VersionColumns = NoVersionColumns,
 ) {
 
+    /**
+     * The mutation last found to have no room on the rejected or the conflicted list; `null` once
+     * an entry left either. Set and cleared under the queue lock, with the lists; in memory alone,
+     * since the next pass finds the same.
+     */
+    private val heldByFullList = MutableStateFlow<Long?>(null)
+
     /** The mutation queue's record kept beside the rows: the rejected list. */
     internal val rejectedList: RejectedMutationList =
         RejectedMutationList(
@@ -110,6 +118,7 @@ internal class MutationQueue(
             json = json,
             nowMillis = nowMillis,
             logger = engineLogger,
+            roomMade = { heldByFullList.value = null },
         )
 
     /** The mutation queue's other record kept beside the rows: the conflicted list. */
@@ -119,6 +128,7 @@ internal class MutationQueue(
             json = json,
             nowMillis = nowMillis,
             logger = engineLogger,
+            roomMade = { heldByFullList.value = null },
         )
 
     /**
@@ -797,7 +807,12 @@ internal class MutationQueue(
         serverError: StoredServerError?,
     ): StoredRejection? = mutationQueueMutex.withLock {
         val entry = rejectionOf(mutation, message, serverError)
-        val (rejectedRow, list) = rejectedList.rejectedRowWith(add = entry) ?: return@withLock null
+        val (rejectedRow, list) =
+            rejectedList.rejectedRowWith(add = entry)
+                ?: run {
+                    heldByFullList.value = mutation.id
+                    return@withLock null
+                }
         // Loaded first, so the change below reaches it.
         unconfirmedSends()
         mutationDao.runInTransaction {
@@ -904,7 +919,7 @@ internal class MutationQueue(
         val (row, group) = setAsideGroupOf(id) ?: return@withLock SetAsideJoin.NotWaiting
         val entry = rejectionOf(row, WAITS_FOR_SET_ASIDE_REASON, null, setAsideWith = group)
         moveToSetAside(listOf(entry))?.let { stored -> SetAsideJoin.Joined(stored.single()) }
-            ?: SetAsideJoin.NoRoom
+            ?: SetAsideJoin.NoRoom.also { heldByFullList.value = id }
     }
 
     /**
@@ -1031,7 +1046,11 @@ internal class MutationQueue(
                 conflictedAtMs = nowMillis(),
             )
         val (conflictedRow, list) =
-            conflictedList.conflictedRowWith(add = entry) ?: return@withLock null
+            conflictedList.conflictedRowWith(add = entry)
+                ?: run {
+                    heldByFullList.value = mutation.id
+                    return@withLock null
+                }
         // Loaded first, so the change below reaches it.
         unconfirmedSends()
         mutationDao.runInTransaction {
@@ -1205,9 +1224,10 @@ internal class MutationQueue(
     }
 
     /**
-     * How many pending mutations, rejected and conflicted entries the app is shown, read together
-     * under the queue's lock. A refusal, a park, a retry and a resolve move a mutation between them
-     * under that lock, so it is in exactly one of them, never two and never none.
+     * How many pending mutations, rejected and conflicted entries the app is shown, and whether one
+     * of the first waits for room on a list, read together under the queue's lock. A refusal, a
+     * park, a retry and a resolve move a mutation between them under that lock, so it is in exactly
+     * one of them, never two and never none.
      */
     suspend fun shownQueueCounts(): ShownQueueCounts {
         val identity =
@@ -1220,6 +1240,10 @@ internal class MutationQueue(
                     shownTo(identity, rejectedList.rejections()) { entry -> entry.owner }.size,
                 conflicted =
                     shownTo(identity, conflictedList.conflicts()) { entry -> entry.owner }.size,
+                isHeldByFullList =
+                    heldByFullList.value
+                        ?.let { id -> pendingMutation(id) }
+                        ?.let { held -> belongsTo(held.owner, identity) } == true,
             )
         }
     }
@@ -1272,11 +1296,12 @@ internal class MutationQueue(
     }
 
     /**
-     * Emits once at once, and once for each committed change to any mutation row or a change of
-     * session: when a count of the queue may have moved.
+     * Emits once at once, and once for each committed change to any mutation row, a change of
+     * session, or a mutation found to have no room on a list or given some: when what
+     * [shownQueueCounts] answers may have moved.
      */
     fun queueChanges(): Flow<Unit> =
-        combine(mutationChanges, identityChanges) { _, _ -> }.conflate()
+        combine(mutationChanges, identityChanges, heldByFullList) { _, _, _ -> }.conflate()
 
     /** The rejected mutations the app is shown, oldest first, as they change. */
     fun shownRejectionsFlow(): Flow<List<StoredRejection>> =
@@ -1392,19 +1417,24 @@ internal class MutationQueue(
     }
 
     /**
-     * Records, before its request goes out, that the send of mutation [id] has started — when it is
-     * an INSERT whose rows all carry the table's primary key, or a queued upload: the kinds whose
-     * replay can tolerate finding what they write already on the server. The INSERT then replays as
-     * an upsert that ignores duplicates, and a refusal of the upload counts as stored when the
-     * object at its path is verifiably its bytes, until [clearUnconfirmedSend] or its removal
-     * clears the record.
+     * Records, before its request goes out, that the send of mutation [id] has started, when what a
+     * later send may do depends on it: an INSERT, an UPSERT without its conflict columns, or a
+     * queued upload. An INSERT whose rows all carry the table's primary key then replays as an
+     * upsert that ignores duplicates, a row without its key is not sent again by the library's
+     * timer ([mayAddRowsAgain]), and a refusal of the upload counts as stored when the object at
+     * its path is verifiably its bytes, until [clearUnconfirmedSend] or its removal clears the
+     * record.
      *
      * @return `true` when this call added the record; `false` when there was one already, or none
      *   is kept for this mutation.
      */
     suspend fun markSendUnconfirmed(id: Long): Boolean {
         val mutation = mutationDao.byId(id) ?: return false
-        if (!isKeyedInsert(mutation) && !mutation.isQueuedUpload) return false
+        val isRecorded =
+            mutation.knownOperation == MutationOperation.INSERT ||
+                mutation.isQueuedUpload ||
+                addsRowsEachTime(mutation)
+        if (!isRecorded) return false
         return mutationQueueMutex.withLock {
             unconfirmedSends()
             val marked = mutationDao.markSendUnconfirmed(id) > 0
@@ -1414,11 +1444,23 @@ internal class MutationQueue(
     }
 
     /**
-     * Whether [mutation] is an INSERT whose rows all carry its table's primary key: the only kind
-     * whose replay can take rows already on the server as its own.
+     * Whether sending [mutation] once more may add its rows a second time: an earlier send may have
+     * arrived, and the server gives a row sent without its key a new one each time.
      */
-    private fun isKeyedInsert(mutation: MutationRow): Boolean {
-        if (mutation.knownOperation != MutationOperation.INSERT) return false
+    suspend fun mayAddRowsAgain(mutation: MutationRow): Boolean =
+        hasUnconfirmedSend(mutation.id) && addsRowsEachTime(mutation)
+
+    /**
+     * Whether [mutation] has a row without the columns the server would know it by: an INSERT's
+     * primary key, or an UPSERT's conflict columns.
+     */
+    private fun addsRowsEachTime(mutation: MutationRow): Boolean {
+        val columns =
+            when (mutation.knownOperation) {
+                MutationOperation.INSERT -> primaryKeys.of(mutation.table)
+                MutationOperation.UPSERT -> conflictColumnsOf(mutation, primaryKeys)
+                else -> return false
+            }
         val body =
             try {
                 json.parseToJsonElement(mutation.bodyJson) as? JsonArray
@@ -1426,7 +1468,7 @@ internal class MutationQueue(
                 // A body that no longer parses is refused at replay; there is nothing to record.
                 null
             } ?: return false
-        return everyRowCarriesPrimaryKey(body, primaryKeys.of(mutation.table))
+        return body.isNotEmpty() && !everyRowCarriesPrimaryKey(body, columns)
     }
 
     /**
@@ -1447,10 +1489,10 @@ internal class MutationQueue(
     suspend fun hasUnconfirmedSend(id: Long): Boolean = id in unconfirmedSends()
 
     /**
-     * The INSERT mutations whose send started and whose outcome is unknown. Their replay must
-     * tolerate finding their rows already on the server; every other INSERT replays as sent. Read
-     * once from the rows, then kept in step: a writer reads it before its change, so the change
-     * always reaches it.
+     * The mutations [markSendUnconfirmed] records whose send started and whose outcome is unknown.
+     * Their replay must tolerate finding what they write already on the server. Read once from the
+     * rows, then kept in step: a writer reads it before its change, so the change always reaches
+     * it.
      */
     suspend fun unconfirmedSends(): Set<Long> {
         unconfirmedSendIds.load()?.let {
@@ -1545,6 +1587,7 @@ internal class MutationQueue(
         rejectedList.resetCaches()
         conflictedList.resetCaches()
         unconfirmedSendIds.store(emptySet())
+        heldByFullList.value = null
     }
 
     /**

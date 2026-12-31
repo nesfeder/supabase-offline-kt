@@ -169,6 +169,13 @@ internal sealed interface SyncStop {
      * room for another.
      */
     data object ListFull : SyncStop
+
+    /**
+     * A pass of the library's own timer stopped at a write that would add its rows a second time if
+     * an earlier send of it arrived ([MutationQueue.mayAddRowsAgain]). It waits, with the writes
+     * behind it, for a pass something else asks for.
+     */
+    data object MayAddRowsAgain : SyncStop
 }
 
 /** The failure that stopped a pass for a reason that may pass, or `null` when none did. */

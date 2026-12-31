@@ -77,11 +77,13 @@ internal class ReplayPass(
      * replayer does.
      *
      * @param sendFailed Told of the failure that stops the pass, while its write is still held.
+     * @param isTimed See [MutationQueueReplayer.sync].
      */
     suspend fun run(
         table: String?,
         schema: String,
         sendFailed: (Throwable) -> Unit = {},
+        isTimed: Boolean = false,
     ): SyncReport {
         if (networkAccess.isDisabled) {
             val remaining = remainingFor(currentIdentity(), table)
@@ -104,7 +106,7 @@ internal class ReplayPass(
             // Listed before it starts: a pass that holds a write is one a caller can wait out
             val pass =
                 async(start = CoroutineStart.LAZY) {
-                    runPass(table, schema, generation, progress, sendFailed)
+                    runPass(table, schema, generation, progress, sendFailed, isTimed)
                 }
             activePasses.update { passes -> passes + pass }
             try {
@@ -174,6 +176,8 @@ internal class ReplayPass(
      * write joins it on the rejected list instead. Caller holds [sendLock].
      *
      * @param pass The pass claiming it, recorded in [inFlight] as its sender.
+     * @param isTimed Whether the library's timer alone asked for the pass, which then stops at a
+     *   write that may add its rows again.
      */
     private suspend fun claim(
         candidate: MutationRow,
@@ -181,6 +185,7 @@ internal class ReplayPass(
         identity: QueueIdentity,
         generation: Long,
         pass: Job,
+        isTimed: Boolean,
     ): Claim {
         if (clearGeneration.value != generation) return Claim.Stop(SyncStop.LocalDataCleared)
         if (networkAccess.isDisabled) return Claim.Stop(SyncStop.NetworkDisabled)
@@ -200,6 +205,8 @@ internal class ReplayPass(
             is SetAsideJoin.Joined -> return Claim.SetAside(join.entry)
             SetAsideJoin.NoRoom -> return Claim.Stop(listFull(candidate))
         }
+        if (isTimed && mutationQueue.mayAddRowsAgain(current))
+            return Claim.Stop(SyncStop.MayAddRowsAgain)
         inFlight.update { sending -> sending + (candidate.id to pass) }
         return Claim.Send(current)
     }
@@ -256,6 +263,7 @@ internal class ReplayPass(
         generation: Long,
         progress: PassProgress,
         sendFailed: (Throwable) -> Unit,
+        isTimed: Boolean,
     ): SyncReport {
         val pass = currentCoroutineContext().job
         val identity = currentIdentity()
@@ -293,7 +301,7 @@ internal class ReplayPass(
             val mutation =
                 when (
                     val claim = sendLock.withLock {
-                        claim(candidate, table, identity, generation, pass)
+                        claim(candidate, table, identity, generation, pass, isTimed)
                     }
                 ) {
                     is Claim.Stop -> {

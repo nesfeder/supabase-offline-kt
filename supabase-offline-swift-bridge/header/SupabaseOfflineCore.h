@@ -1560,11 +1560,14 @@ __attribute__((swift_name("BridgeSyncReport")))
  * @property isQueueCounted whether the three counts have been read from the queue: `false` in the
  *   value a client starts with, where they are `0` for want of a count, and `true` from the first
  *   counted value on.
+ * @property isHeldByFullList whether a queued write, and every later one of the current user, waits
+ *   because the rejected or the conflicted list has no room for it.
  */
 __attribute__((objc_subclassing_restricted))
 __attribute__((swift_name("BridgeSyncStatus")))
 @interface SOCBridgeSyncStatus : SOCBase
 @property (readonly) int32_t conflictedMutationCount __attribute__((swift_name("conflictedMutationCount")));
+@property (readonly) BOOL isHeldByFullList __attribute__((swift_name("isHeldByFullList")));
 @property (readonly) BOOL isQueueCounted __attribute__((swift_name("isQueueCounted")));
 @property (readonly) BOOL isSyncing __attribute__((swift_name("isSyncing")));
 @property (readonly) SOCBridgeError * _Nullable lastSyncError __attribute__((swift_name("lastSyncError")));

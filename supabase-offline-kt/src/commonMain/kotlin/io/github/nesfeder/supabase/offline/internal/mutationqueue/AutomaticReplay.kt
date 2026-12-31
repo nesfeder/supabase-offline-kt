@@ -37,7 +37,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - **Tried again:** with [retriesFailures], a pass that stopped on a failure that may pass, and a
  *   write sent at once that such a failure left queued ([sendFailed]), ask for the next pass once
  *   the wait below is over, unless the monitor says offline by then: the network coming back asks
- *   then. A pass that finds nothing queued ends it, so an empty queue starts no timer.
+ *   then. A pass that finds nothing queued ends it, so an empty queue starts no timer. Such a pass
+ *   is told so, and one that stops at a write that is not the timer's to send again
+ *   ([SyncStop.MayAddRowsAgain]) ends it too, leaving the wait as long as it had grown for the next
+ *   failure.
  * - **Behind another sender:** a pass that stops because the app's sync, or a write's own send, has
  *   the head of the queue on the wire waits for it to let go and runs again, since that sender may
  *   not send what was queued behind it. When that send failed, no pass runs before the wait below.
@@ -74,7 +77,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * @property retriesFailures Whether a failed send asks for the next pass by itself.
  * @property chance A number from 0 to 1, drawn for each wait: how much of the quarter it adds.
  * @property awaitOtherSenders Waits for the sender a pass stopped at to let go.
- * @property pass Runs one replay pass.
+ * @property pass Runs one replay pass, told whether only a wait's end asked for it.
  */
 internal class AutomaticReplay(
     private val scope: CoroutineScope,
@@ -87,7 +90,7 @@ internal class AutomaticReplay(
     private val retriesFailures: Boolean = false,
     private val chance: () -> Double = { 0.0 },
     private val awaitOtherSenders: suspend () -> Unit = {},
-    private val pass: suspend () -> SyncReport,
+    private val pass: suspend (isTimed: Boolean) -> SyncReport,
 ) {
 
     private val requests = Channel<Unit>(Channel.CONFLATED)
@@ -107,10 +110,14 @@ internal class AutomaticReplay(
      */
     private val offlineAttemptFailed = AtomicBoolean(false)
 
+    /** Whether anything but a wait's end asked for a pass since the last one was taken up. */
+    private val asked = AtomicBoolean(false)
+
     private val worker = scope.launch(start = CoroutineStart.LAZY) { runPasses() }
 
     /** Asks for a pass. Returns at once; the pass runs in [scope]. */
     fun requestPass() {
+        asked.store(true)
         requests.trySend(Unit)
         worker.start()
     }
@@ -167,6 +174,7 @@ internal class AutomaticReplay(
                 if (!isKnownOffline()) requests.trySend(Unit)
                 continue
             }
+            val isTimed = !asked.exchange(false)
             // The pass about to run answers any edge so far, and the wait starts over after it
             if (edges.tryReceive().isSuccess) {
                 backoff = Duration.ZERO
@@ -183,13 +191,18 @@ internal class AutomaticReplay(
                     }
                 }
             otherSendFailed.store(false)
-            val report = passOrNull()
+            val report = passOrNull(isTimed)
             if (report?.stop == SyncStop.HeadInFlight) {
                 awaitOtherSenders()
                 // A failure asked for its own wait above, or, with nothing to retry it, for none
-                if (!otherSendFailed.load()) requests.trySend(Unit)
+                if (!otherSendFailed.load()) {
+                    if (!isTimed) asked.store(true)
+                    requests.trySend(Unit)
+                }
                 continue
             }
+            // Only another request sends that write: the next failure's wait goes on growing
+            if (report?.stop == SyncStop.MayAddRowsAgain) continue
             // The monitor was right: wait for it, an edge or the app, and grow no wait meanwhile
             if (monitorSaysOffline && report?.failedForWantOfAConnection() == true) {
                 offlineAttemptFailed.store(true)
@@ -261,9 +274,9 @@ internal class AutomaticReplay(
     }
 
     /** One pass's report, or `null` when it threw: logged, and waited out as a failure. */
-    private suspend fun passOrNull(): SyncReport? =
+    private suspend fun passOrNull(isTimed: Boolean): SyncReport? =
         try {
-            pass()
+            pass(isTimed)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (failure: Exception) {

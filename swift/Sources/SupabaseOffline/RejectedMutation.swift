@@ -8,8 +8,10 @@ import SupabaseOfflineCore
 ///
 /// It stays on the device, across restarts, until it is dismissed with
 /// ``SupabaseOfflineClient/dismissRejectedMutation(id:)`` or queued again with
-/// ``SupabaseOfflineClient/retryRejectedMutation(id:)``. The list keeps the newest 100 entries; when
-/// it is full the oldest go, and their writes are lost.
+/// ``SupabaseOfflineClient/retryRejectedMutation(id:)``. The list holds at most 100
+/// entries of each user and drops none: while it is full the next write it would take stays queued,
+/// with the user's later ones (``SyncStatus/isHeldByFullList``), so an app that never dismisses or
+/// retries an entry stops sending at the hundredth.
 public struct RejectedMutation: Sendable, Hashable, Identifiable {
 
     /// The write's id, as it had in the queue and in ``MutationOutcome/queued(pendingMutation:)``.

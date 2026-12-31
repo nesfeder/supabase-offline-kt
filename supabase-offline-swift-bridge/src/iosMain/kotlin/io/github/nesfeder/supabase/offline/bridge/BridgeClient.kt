@@ -334,6 +334,7 @@ internal constructor(
                     lastSyncError = error,
                     conflictedMutationCount = 0,
                     isQueueCounted = false,
+                    isHeldByFullList = false,
                 )
             },
         ) {

@@ -95,6 +95,29 @@ class ConflictedListTest {
     }
 
     @Test
+    fun a_full_list_holds_its_own_users_queue_alone_and_says_so_until_there_is_room() = runTest {
+        // Given
+        repeat(MAX_REJECTED_MUTATIONS) { park(queuedUpdate(owner = USER_A)) }
+        val held = queuedUpdate(owner = USER_A)
+
+        // When
+        assertNull(parkOrNull(held))
+
+        // Then — the user it holds is told, and another's write finds room and is told nothing
+        assertTrue(store.mutationQueue.shownQueueCounts().isHeldByFullList)
+        assertNotNull(parkOrNull(queuedUpdate(owner = USER_B)))
+        identity = USER_B
+        assertFalse(store.mutationQueue.shownQueueCounts().isHeldByFullList)
+        identity = USER_A
+        assertTrue(store.mutationQueue.shownQueueCounts().isHeldByFullList)
+
+        // When / Then
+        val first = store.mutationQueue.shownConflicts().first()
+        store.mutationQueue.requeueConflict(first.id, USER_A, ConflictDecision.KeepLocal)
+        assertFalse(store.mutationQueue.shownQueueCounts().isHeldByFullList)
+    }
+
+    @Test
     fun the_list_parks_nothing_past_its_total_size() = runTest {
         // Given / When — entries of nearly the longest body kept, forty of them over the bound
         val parked =

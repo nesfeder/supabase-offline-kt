@@ -579,6 +579,46 @@ public fun syncStatus(
     )
 
 /**
+ * Where the library stands with the queue and the network, saying whether a full list holds the
+ * queue; every field but [isHeldByFullList], which selects this overload, defaults to the state of
+ * a client that has done nothing yet and has counted its queue.
+ *
+ * @param network whether the library believes it can reach the network.
+ * @param pendingMutationCount the current user's queued writes.
+ * @param rejectedMutationCount the current user's rejected writes.
+ * @param isSyncing whether a sync pass is running.
+ * @param lastSyncedAt when the queue was last emptied by sending, or `null`.
+ * @param lastSyncError why the last pass stopped with writes still queued, or `null`.
+ * @param conflictedMutationCount the current user's writes on the conflicted list.
+ * @param isQueueCounted whether the counts have been read from the queue.
+ * @param isHeldByFullList whether the queue waits because the rejected or the conflicted list is
+ *   full.
+ */
+@OptIn(OfflineInternal::class)
+public fun syncStatus(
+    network: NetworkStatus = NetworkStatus.UNKNOWN,
+    pendingMutationCount: Int = 0,
+    rejectedMutationCount: Int = 0,
+    isSyncing: Boolean = false,
+    lastSyncedAt: Instant? = null,
+    lastSyncError: SyncFailedException? = null,
+    conflictedMutationCount: Int = 0,
+    isQueueCounted: Boolean = true,
+    isHeldByFullList: Boolean,
+): SyncStatus =
+    ValueConstructors.syncStatus(
+        network,
+        pendingMutationCount,
+        rejectedMutationCount,
+        isSyncing,
+        lastSyncedAt,
+        lastSyncError,
+        conflictedMutationCount,
+        isQueueCounted,
+        isHeldByFullList,
+    )
+
+/**
  * A conflict a replay found, as a [ConflictResolver] is shown one, for a test of the app's own
  * resolver.
  *

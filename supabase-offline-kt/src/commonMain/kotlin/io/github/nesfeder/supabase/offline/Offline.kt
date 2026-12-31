@@ -240,12 +240,13 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * app shows so its user can fix or drop a write that will never go through on its own.
      *
      * The list is kept on the device across restarts until each entry is dismissed or retried, and
-     * holds at most 100 entries of every user together, within a size bound. No entry leaves it to
-     * make room: while it is full, the next write it would take stays queued and holds the writes
-     * behind it ([SyncStopReason.ListFull]), until an entry is dismissed or retried. Let the user
-     * do either, so the list stays short. A write [Config.setAsideFailingWrites] set aside is
-     * listed too, its [RejectedMutation.setAsideWith] set. It shows the current user's entries, and
-     * those with no user recorded that they may take over; never another user's.
+     * holds at most 100 entries of each user, within a size bound. No entry leaves it to make room:
+     * while it is full, the next write it would take stays queued and holds the user's later ones
+     * ([SyncStatus.isHeldByFullList], [SyncStopReason.ListFull]), until an entry is dismissed or
+     * retried. So an app that does neither stops sending at the hundredth refusal. A write
+     * [Config.setAsideFailingWrites] set aside is listed too, its [RejectedMutation.setAsideWith]
+     * set. It shows the current user's entries, and those with no user recorded that they may take
+     * over; never another user's.
      *
      * A write sent at once, because nothing of the user was queued ahead of it, that the server
      * refuses is not listed: its caller gets the server's error, as from supabase-kt. A collection
@@ -301,12 +302,12 @@ public interface Offline : SupabasePlugin<Offline.Config> {
      * changes: what an app shows so its user can choose between their change and the server's.
      *
      * The list is kept on the device across restarts until each entry is resolved or dismissed, and
-     * holds the newest 100 entries of every user together, within a size bound, as
-     * [rejectedMutations] does; when it is full, the oldest entries go, and their writes are lost.
-     * It shows the current user's entries, and those with no user recorded that they may take over;
-     * never another user's. Only a write to a table with a version column ([Config.versionColumns])
-     * can end up here. A collection live at [close] completes, so `first()` on one that has not
-     * emitted yet throws [NoSuchElementException]; collected after [close], the flow fails with
+     * holds at most 100 entries of each user, within a size bound, as [rejectedMutations] does; no
+     * entry leaves it to make room, and while it is full the queue waits as it does there. It shows
+     * the current user's entries, and those with no user recorded that they may take over; never
+     * another user's. Only a write to a table with a version column ([Config.versionColumns]) can
+     * end up here. A collection live at [close] completes, so `first()` on one that has not emitted
+     * yet throws [NoSuchElementException]; collected after [close], the flow fails with
      * [IllegalStateException].
      *
      * @return the flow of lists.
@@ -663,9 +664,11 @@ public interface Offline : SupabasePlugin<Offline.Config> {
          * start), once when the client opens with writes an earlier run left queued. It also tries
          * a write again by itself after a send that failed for a reason that may pass: after about
          * a second, then twice as long each time, up to about a minute, and never before a server's
-         * `Retry-After`; not while the monitor says offline, and not once nothing waits. The first
-         * two end at once any wait a failed pass left before the next, though never before a
-         * server's `Retry-After` has passed. `false` stops all of it; the app then calls
+         * `Retry-After`; not while the monitor says offline, and not once nothing waits. An insert
+         * without its key whose answer was lost waits for one of the others, since the server may
+         * have it and would add it again: give inserts an id made on the device. The first two end
+         * at once any wait a failed pass left before the next, though never before a server's
+         * `Retry-After` has passed. `false` stops all of it; the app then calls
          * [syncPendingMutations] itself. Either way, a write queued behind an earlier one of the
          * same user is sent by itself once that one is, as is what a sent, refused or discarded
          * write leaves queued, and a retried rejection: a write made online would otherwise wait

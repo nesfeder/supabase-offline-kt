@@ -256,6 +256,7 @@ internal fun SyncStatus.toBridge(): BridgeSyncStatus =
         lastSyncError = lastSyncError?.let(::lastSyncErrorOf),
         conflictedMutationCount = conflictedMutationCount,
         isQueueCounted = isQueueCounted,
+        isHeldByFullList = isHeldByFullList,
     )
 
 /** [SyncStatus.lastSyncError] as a value: a [SyncFailedException], or, defensively, anything. */

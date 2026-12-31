@@ -172,12 +172,16 @@ internal class MutationQueueReplayer(
      * the first failure that may pass, one attempt at the head. Returns promptly when offline.
      *
      * @param table The table to replay, or `null` for every table.
+     * @param isTimed Whether only the library's timer asked for it, so that it sends no write that
+     *   may add its rows a second time ([SyncStop.MayAddRowsAgain]).
      * @return What the pass synced, rejected and left pending, and why it stopped early if it did.
      */
     suspend fun sync(
         table: String? = null,
         schema: String = supabase.postgrest.config.defaultSchema,
-    ): SyncReport = replayPass.run(table, schema).also { report -> passEnded(table, report) }
+        isTimed: Boolean = false,
+    ): SyncReport =
+        replayPass.run(table, schema, isTimed = isTimed).also { report -> passEnded(table, report) }
 
     /**
      * Runs passes as [sync] does until one ends for a reason other than another sender holding the

@@ -129,7 +129,7 @@ in `storage_objects`, its untransformed copy and every transform's, are never ev
 there.
 
 The conflicted list is one more such row, bounded as the
-rejected list is (100 entries, within 512 K characters). Each entry holds a held write's
+rejected list is (100 entries of each user, within 512 K characters). Each entry holds a held write's
 body and filter keys, its base (the columns it sets and the version, as the device saw them) and
 the server's row as the replay read it: the key, the version and the columns the write sets or
 filters on.
@@ -146,7 +146,7 @@ filters on.
 | Sign-out without Auth, or with your own token provider, and `identityFromAccessToken` off | Nothing: there is one identity for the life of the install | Everything |
 | The token names another user, or none, with `identityFromAccessToken` on (without Auth) | At the client's next call: the cached lists, the downloaded files, the pins and the record of when the earlier identity's queue was last emptied | The mutation queue, the rejected list and the conflicted list: each user's writes wait for that user |
 | `close()` | Nothing | Everything, for the next client |
-| Eviction | Cached lists fetched longest ago, past `cacheSizeBytes`; files used least recently, past `fileCacheSizeBytes`, except a pinned object's | The queue, which is never evicted; the rejected list, which holds at most 100 entries and drops none (see [Failures and the rejected list](../behaviors/failures.md#the-rejected-list)) |
+| Eviction | Cached lists fetched longest ago, past `cacheSizeBytes`; files used least recently, past `fileCacheSizeBytes`, except a pinned object's | The queue, which is never evicted; the rejected list, which holds at most 100 entries of each user and drops none (see [Failures and the rejected list](../behaviors/failures.md#the-rejected-list)) |
 | Uninstalling the app | Everything: it is all in the app's private storage | |
 
 ## Schema versions

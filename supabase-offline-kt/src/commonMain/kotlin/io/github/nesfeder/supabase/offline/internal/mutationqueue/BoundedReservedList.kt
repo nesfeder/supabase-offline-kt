@@ -27,6 +27,9 @@ internal interface ReservedListEntry {
 
     /** The write's operation, in its stored form. */
     val operation: String
+
+    /** The identity that made the write, or `null` when none was recorded. */
+    val owner: String?
 }
 
 /**
@@ -72,11 +75,11 @@ internal data class MeasuredList<E, L : StoredReservedList<E>>(
 /**
  * One of the mutation queue's lists kept in a reserved `object_cache` row (see
  * [RESERVED_TABLE_NAME]): one value read and written whole, rarely, bounded to
- * [MAX_REJECTED_MUTATIONS] entries and [MAX_REJECTED_LIST_CHARS] characters. Each entry is a write
- * a person made, so none leaves to make room: a full list takes no more, and the write that would
- * have joined it stays queued. It is read once, then held in memory with each entry's size beside
- * it ([MeasuredList]): a mirror of the row that every writer keeps in step, as [MutationQueue]
- * describes.
+ * [MAX_REJECTED_MUTATIONS] entries and [MAX_REJECTED_LIST_CHARS] characters of each owner, so one
+ * user's entries never hold another's queue. Each entry is a write a person made, so none leaves to
+ * make room: a full list takes no more, and the write that would have joined it stays queued. It is
+ * read once, then held in memory with each entry's size beside it ([MeasuredList]): a mirror of the
+ * row that every writer keeps in step, as [MutationQueue] describes.
  *
  * Callers hold the queue lock ([MutationQueue.holdingQueueLock]), and build the row here before
  * opening a transaction, so no transaction waits on a coroutine lock. An unreadable row is kept
@@ -97,6 +100,8 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
     private val listSerializer: KSerializer<L>,
     /** How an entry is encoded to measure it; a test counts the encodings. */
     private val entrySerializer: KSerializer<E>,
+    /** Told, under the queue lock, when a committed change left the list with fewer entries. */
+    private val roomMade: () -> Unit,
 ) {
 
     /** The list as last read or written, measured; `null` until it is first read. */
@@ -153,10 +158,10 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
     /**
      * The list's row with [added] as its newest entries, in their order, each replacing an earlier
      * entry with the same id; `null` when the list would then hold more than
-     * [MAX_REJECTED_MUTATIONS] entries or [MAX_REJECTED_LIST_CHARS] characters. Each is trimmed to
-     * the per-entry bounds first. Only [added] is encoded to measure it: every other entry's size
-     * is kept beside it. Write the row in the caller's transaction, then commit it with [written].
-     * Caller holds the queue lock.
+     * [MAX_REJECTED_MUTATIONS] entries or [MAX_REJECTED_LIST_CHARS] characters of an owner of
+     * [added]. Each is trimmed to the per-entry bounds first. Only [added] is encoded to measure
+     * it: every other entry's size is kept beside it. Write the row in the caller's transaction,
+     * then commit it with [written]. Caller holds the queue lock.
      *
      * @return The row and the new list, measured.
      */
@@ -169,9 +174,31 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
                 kept.entrySizes + entries.map(::charactersOf),
             )
         val isOver =
-            list.entries.size > MAX_REJECTED_MUTATIONS ||
-                list.entrySizes.sum() > MAX_REJECTED_LIST_CHARS
+            added
+                .mapTo(HashSet()) { entry -> entry.owner }
+                .any { owner ->
+                    list.isOver(MAX_REJECTED_MUTATIONS, MAX_REJECTED_LIST_CHARS) { entry ->
+                        entry.owner == owner
+                    }
+                }
         return if (isOver) null else rowOf(list.list) to list
+    }
+
+    /** Whether the entries [counted] takes are more than [maxEntries], or [maxCharacters] long. */
+    protected fun MeasuredList<E, L>.isOver(
+        maxEntries: Int,
+        maxCharacters: Int,
+        counted: (E) -> Boolean,
+    ): Boolean {
+        var count = 0
+        var characters = 0
+        entries.forEachIndexed { index, entry ->
+            if (counted(entry)) {
+                count++
+                characters += entrySizes[index]
+            }
+        }
+        return count > maxEntries || characters > maxCharacters
     }
 
     /**
@@ -205,7 +232,9 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
      * @param list The list the committed row holds, as [rowWith] measured it.
      */
     protected fun written(list: MeasuredList<E, L>) {
+        val before = cache.value?.entries?.size ?: 0
         cache.value = list
+        if (list.entries.size < before) roomMade()
     }
 
     /**

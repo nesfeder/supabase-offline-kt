@@ -8,6 +8,7 @@ import io.github.nesfeder.supabase.offline.internal.mutationqueue.DefaultPrimary
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.MAX_REJECTED_BODY_CHARS
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.MAX_REJECTED_LIST_CHARS
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.MAX_REJECTED_MUTATIONS
+import io.github.nesfeder.supabase.offline.internal.mutationqueue.MAX_SET_ASIDE_MUTATIONS
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.RejectedMutationList
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.StoredRejection
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.StoredRejectionList
@@ -88,6 +89,42 @@ class RejectedListBoundsTest {
         assertNull(store.mutationQueue.rejectedList.rejectedRowWith(rejection(id = 101L)))
         assertNotNull(store.mutationQueue.rejectedList.rejectedRowWith(rejection(id = 1L)))
         assertEquals(full, store.mutationQueue.rejectedList.rejections())
+    }
+
+    @Test
+    fun one_users_full_list_leaves_room_for_anothers() = runTest {
+        // Given — one user's hundred entries, and another's as large as the list takes
+        val list = store.mutationQueue.rejectedList
+        repeat(MAX_REJECTED_MUTATIONS) { index ->
+            store.addRejection(rejection(id = index + 1L).copy(owner = "a"))
+        }
+        val body = "[{\"blob\":\"" + "a".repeat(MAX_REJECTED_BODY_CHARS - 20) + "\"}]"
+        var id = 1_000L
+        while (true) {
+            val next = rejection(id, body).copy(owner = "b")
+            list.rejectedRowWith(next) ?: break
+            store.addRejection(next)
+            id++
+        }
+
+        // Then — neither has room for more of their own, and a third user has
+        assertTrue(id > 1_030, "only ${id - 1_000} fit")
+        assertNull(list.rejectedRowWith(rejection(id = 2_000L).copy(owner = "a")))
+        assertNotNull(list.rejectedRowWith(rejection(id = 2_000L).copy(owner = "c")))
+    }
+
+    @Test
+    fun one_users_set_aside_writes_leave_anothers_share_alone() = runTest {
+        // Given — one user's set-aside entries fill their half of the list
+        val list = store.mutationQueue.rejectedList
+        fun setAside(id: Long, owner: String) = rejection(id).copy(owner = owner, setAsideWith = id)
+        repeat(MAX_SET_ASIDE_MUTATIONS) { index ->
+            store.addRejection(setAside(index + 1L, "a"))
+        }
+
+        // When / Then
+        assertNull(list.setAsideRowWith(listOf(setAside(500L, "a"))))
+        assertNotNull(list.setAsideRowWith(listOf(setAside(500L, "b"))))
     }
 
     @Test

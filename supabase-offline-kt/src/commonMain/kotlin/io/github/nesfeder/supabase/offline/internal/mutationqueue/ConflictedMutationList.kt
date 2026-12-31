@@ -56,7 +56,7 @@ internal data class StoredConflict(
     val defaultToNull: Boolean? = null,
     val onConflict: String? = null,
     val ignoreDuplicates: Boolean? = null,
-    val owner: String? = null,
+    override val owner: String? = null,
     val baseVersion: String? = null,
     val baseJson: String? = null,
     val serverRowJson: String? = null,
@@ -94,6 +94,7 @@ internal class ConflictedMutationList(
     nowMillis: () -> Long,
     logger: EngineLogger,
     entrySerializer: KSerializer<StoredConflict> = StoredConflict.serializer(),
+    roomMade: () -> Unit = {},
 ) :
     BoundedReservedList<StoredConflict, StoredConflictList>(
         queryCacheDao = queryCacheDao,
@@ -103,6 +104,7 @@ internal class ConflictedMutationList(
         cacheKey = CONFLICTED_MUTATIONS_CACHE_KEY,
         listSerializer = StoredConflictList.serializer(),
         entrySerializer = entrySerializer,
+        roomMade = roomMade,
     ) {
 
     /** Every conflicted mutation, oldest first; an unreadable row is kept aside and reads empty. */

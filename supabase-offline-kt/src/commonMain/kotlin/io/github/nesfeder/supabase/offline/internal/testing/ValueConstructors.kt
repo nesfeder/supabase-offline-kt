@@ -311,6 +311,7 @@ public object ValueConstructors {
             lastSyncError,
             conflictedMutationCount = 0,
             isQueueCounted = true,
+            isHeldByFullList = false,
         )
 
     /**
@@ -335,6 +336,7 @@ public object ValueConstructors {
             lastSyncError,
             conflictedMutationCount,
             isQueueCounted = true,
+            isHeldByFullList = false,
         )
 
     /** A [SyncStatus] with the given fields, [SyncStatus.isQueueCounted] included. */
@@ -357,6 +359,31 @@ public object ValueConstructors {
             lastSyncError,
             conflictedMutationCount,
             isQueueCounted,
+            isHeldByFullList = false,
+        )
+
+    /** A [SyncStatus] with the given fields, [SyncStatus.isHeldByFullList] included. */
+    public fun syncStatus(
+        network: NetworkStatus,
+        pendingMutationCount: Int,
+        rejectedMutationCount: Int,
+        isSyncing: Boolean,
+        lastSyncedAt: Instant?,
+        lastSyncError: SyncFailedException?,
+        conflictedMutationCount: Int,
+        isQueueCounted: Boolean,
+        isHeldByFullList: Boolean,
+    ): SyncStatus =
+        SyncStatus(
+            network,
+            pendingMutationCount,
+            rejectedMutationCount,
+            isSyncing,
+            lastSyncedAt,
+            lastSyncError,
+            conflictedMutationCount,
+            isQueueCounted,
+            isHeldByFullList,
         )
 
     /** A [MutationConflict] with the given fields. */

@@ -73,12 +73,14 @@ internal fun syncFailureOf(cause: Throwable): SyncFailedException {
  * What the app is told a pass that ended on [stop] returned for. A pass whose identity could not be
  * told was waiting for the session as much as one whose session did not settle. One stopped by
  * another sender holding the next write never ends a call's report, since the call waits that
- * sender out; nothing failed, so it would read as having run to the end.
+ * sender out; nothing failed, so it would read as having run to the end. Nor does one of the
+ * library's timer stopped at a write only another pass may send.
  */
 internal fun stopReasonOf(stop: SyncStop?): SyncStopReason =
     when (stop) {
         null,
-        SyncStop.HeadInFlight -> SyncStopReason.Completed
+        SyncStop.HeadInFlight,
+        SyncStop.MayAddRowsAgain -> SyncStopReason.Completed
         SyncStop.SessionNotReady,
         SyncStop.IdentityUnknown -> SyncStopReason.SessionNotReady
         SyncStop.SessionChanged -> SyncStopReason.SessionChanged
@@ -107,12 +109,14 @@ private fun Throwable.isIllegalHeader(): Boolean =
 
 /**
  * Whether this failed send provably did not apply its write. It did not when no attempt reached the
- * server, when the session's token could not be refreshed (thrown before the request is built), or
- * when PostgREST itself answered that it could not reach the database.
+ * server, when the session's token could not be refreshed (thrown before the request is built),
+ * when PostgREST itself answered that it could not reach the database, or when the database failed
+ * the statement itself, which undoes it ([isWritesOwnFault]).
  */
 internal fun SendOutcome.Failed.provesWriteNotApplied(): Boolean =
     neverReachedServer ||
         thrown is TokenExpiredException ||
+        thrown.isWritesOwnFault() ||
         thrown.postgrestCodeOrNull().let { code ->
             code in POSTGREST_DID_NOT_RUN_CODES || code in SCHEMA_CACHE_MISS_CODES
         }

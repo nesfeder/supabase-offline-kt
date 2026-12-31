@@ -74,6 +74,13 @@ any other way, when the monitor says offline (the network coming back starts the
 when the client closes. With nothing queued no timer runs. It needs `autoSync`, and it runs while the
 process does: the system may stop an app in the background.
 
+This timer does not send again an insert, or an upsert, that has a row without its key and may
+already have arrived: its answer was lost, and the server would make the row a second time. Such a
+write waits, with those behind it, for one of the triggers below, each of which sends it once more.
+One that certainly never arrived (no connection was made, or the database failed the statement) is
+tried again as any other. [Give inserts an id made on the device](mutations.md#upserts-and-ids), and
+none of this applies.
+
 Other things ask for a pass too: the network coming back, the session settling anew (a sign-in, or Auth refreshing the token), a write
 queued behind pending ones, a write sent, refused or discarded that leaves more queued, a rejected
 write retried, a conflicted write settled with `KeepLocal` or `Apply`, a client without Auth
@@ -200,7 +207,7 @@ gives the reason its last pass ended for. In Swift it is a `kind`, with the fail
 
 The set is open: a later release may add a reason, so a `when` over it keeps an `else` branch, and
 a Swift `switch` over its `kind` keeps a `default`. The three failures are recorded as
-`lastSyncError`; no other reason is a failure.
+`lastSyncError`; no other reason is a failure. A full list shows in `isHeldByFullList`.
 
 ## The status
 
@@ -225,6 +232,7 @@ From the samples: [LibraryMappings.kt](https://github.com/nesfeder/supabase-offl
 | `network` | `UNKNOWN` (nothing has said yet; counts as online), `ONLINE`, `OFFLINE` or `DISABLED` (after `disableNetwork()`) |
 | `pendingMutationCount`, `rejectedMutationCount`, `conflictedMutationCount` | The current user's queued writes, rejected entries and conflicted entries, queued and refused uploads among them. They follow each change to the queue shortly after it, read together, so a write moving between them is counted in exactly one |
 | `isQueueCounted` | Whether the three counts have been read from the queue: `false` in the value a client starts with, where they are `0` for want of a count, and `true` from the first counted value on, the last value at `close()` included |
+| `isHeldByFullList` | Whether the user's queue waits because the rejected or the conflicted list is full. It is no failure, so `lastSyncError` does not say it: show it, with the way to those lists. `true` from the pass that found no room, a new client's first pass included; `false` once an entry leaves either list ([The rejected list](failures.md#the-rejected-list)) |
 | `isSyncing` | Whether a pass is sending, started by you or by the library |
 | `lastSyncedAt` | When a pass, or a write sent at once, last left the user's queue empty, to the millisecond. Kept on the device for that user: a new client carries it from its first counted value on, until `clearLocalData()` or the session settling as another user takes it back ([On-device data](../reference/on-device-data.md#the-database)) |
 | `lastSyncError` | The failure that last stopped a pass with writes queued (a `NetworkUnavailable`, `ServerFailure` or `LocalFailure` stop); cleared when a later pass runs to the end or stops because the session changed user, when sending empties the queue, and when local data is cleared. A pass stopped because the session is not ready, access is off or a write waits behind another table leaves it as it was |

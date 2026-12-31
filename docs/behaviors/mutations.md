@@ -203,7 +203,9 @@ merges an upsert by its `onConflict` columns or the table's key (`id` unless con
 and is never inserted twice. A keyed INSERT (its rows carry the table's primary key) whose earlier
 send may have reached the server is replayed as an upsert that ignores duplicates, and
 `SyncReport.alreadyOnServerCount` counts such rows. An INSERT whose key the server makes is inserted
-twice when the answer to its first send was lost; it can show twice in a read of its table answered
+again by each send that follows one whose answer was lost, unless another unique column refuses it,
+so the library's timer leaves such a write alone and it goes later
+([Waiting between passes](sync.md#waiting-between-passes)); it can show twice in a read of its table answered
 while it is on the wire and, unless it asks for its rows back (`select()`), in that query's cached
 rows, across restarts, until they are fetched again; what a replay overwrites is on [Failures and
 the rejected list](failures.md#conflicts). An upsert is never checked for conflicts, even on a table

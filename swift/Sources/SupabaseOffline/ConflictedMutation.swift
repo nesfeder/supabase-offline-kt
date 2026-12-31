@@ -8,7 +8,9 @@ import SupabaseOfflineCore
 ///
 /// It stays on the device, across restarts, until it is settled with
 /// ``SupabaseOfflineClient/resolveConflictedMutation(id:resolution:)`` or dismissed with
-/// ``SupabaseOfflineClient/dismissConflictedMutation(id:)``. The list keeps the newest 100 entries.
+/// ``SupabaseOfflineClient/dismissConflictedMutation(id:)``. The list holds at
+/// most 100 entries of each user and drops none: while it is full the queue waits
+/// (``SyncStatus/isHeldByFullList``).
 public struct ConflictedMutation: Sendable, Hashable, Identifiable {
 
     /// The write's id, the ``PendingMutation/id`` it had while it waited.

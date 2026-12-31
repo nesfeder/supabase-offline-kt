@@ -457,8 +457,8 @@ internal class OfflineClient(
             retriesFailures = autoSync,
             chance = Random::nextDouble,
             awaitOtherSenders = { mutationQueueReplayer.awaitOtherSenders() },
-        ) {
-            mutationQueueReplayer.sync()
+        ) { isTimed ->
+            mutationQueueReplayer.sync(isTimed = isTimed)
         }
 
     /**

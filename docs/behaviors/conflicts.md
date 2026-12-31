@@ -334,10 +334,11 @@ and when the server's row comes back without a version to precondition the resen
 - Only the current user's entries are listed and changed, as with the rejected list, and
   `clearLocalData()` empties it. A later queued write to the same row replays as usual and meets
   the same check.
-- **Its bounds** are the rejected list's: at most 100 entries of every user together, within
+- **Its bounds** are the rejected list's: at most 100 entries of each user, within
   512 K characters; a body over 16 K characters is not kept (`Apply` still works on that entry,
   `KeepLocal` does not), and texts are kept to 4 K characters. No entry goes to make room:
-  while the list is full, the next write it would take stays queued and holds those behind it.
+  while the list is full, the next write it would take stays queued and holds those behind it, and
+  `syncStatus.isHeldByFullList` is `true`.
 - **A write that was set aside** and is retried is never the resolver's to settle: it is parked here
   when its columns changed on the server ([Writes set aside](failures.md#writes-set-aside)).
 
