@@ -9,7 +9,7 @@ All notable changes to this project are recorded in this file. The format follow
      the heading it needs (before the first release, under any of them). A release renames
      "Unreleased" to its version and date, and starts a new one. -->
 
-## Unreleased
+## [0.5.0] - 2026-12-31
 
 ### Breaking
 
@@ -71,10 +71,6 @@ All notable changes to this project are recorded in this file. The format follow
   an earlier build that opens the database reads that as misses past its bound, and would reject
   such a write, to its list, at the next schema cache miss. Its `send_unconfirmed` column now also
   marks a write with a row that lacks its key, which an earlier build sends as if it were not marked.
-
-### Deprecated
-
-### Removed
 
 ### Fixed
 
