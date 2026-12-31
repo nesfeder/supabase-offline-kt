@@ -1593,6 +1593,7 @@ __attribute__((swift_name("BridgeSyncStopKind")))
 @property (class, readonly) SOCBridgeSyncStopKind *networkDisabled __attribute__((swift_name("networkDisabled")));
 @property (class, readonly) SOCBridgeSyncStopKind *heldBehindOtherTables __attribute__((swift_name("heldBehindOtherTables")));
 @property (class, readonly) SOCBridgeSyncStopKind *localDataCleared __attribute__((swift_name("localDataCleared")));
+@property (class, readonly) SOCBridgeSyncStopKind *listFull __attribute__((swift_name("listFull")));
 @property (class, readonly) SOCBridgeSyncStopKind *unknown __attribute__((swift_name("unknown")));
 + (SOCKotlinArray<SOCBridgeSyncStopKind *> *)values __attribute__((swift_name("values()")));
 @property (class, readonly) NSArray<SOCBridgeSyncStopKind *> *entries __attribute__((swift_name("entries")));
