@@ -57,15 +57,23 @@ internal fun Throwable.httpStatusOrNull(): Int? {
  * (`407`) that is not JSON. PostgREST, Auth, Storage and the gateway in front of them refuse in
  * JSON, in plain text or with no body, never with a page, and redirect no write. A page under one
  * of [MAY_PASS_LATER_STATUSES] is left as the server's: a proxy's page for a server it could not
- * reach, whose status and `Retry-After` say more, and which keeps a write queued as well.
+ * reach, whose status and `Retry-After` say more, and which keeps a write queued as well. So is one
+ * under [THIS_REQUEST_STATUSES], whoever sends it.
  */
 private fun HttpResponse.isNotTheServers(): Boolean {
-    if (status.value in MAY_PASS_LATER_STATUSES) return false
+    if (status.value in MAY_PASS_LATER_STATUSES || status.value in THIS_REQUEST_STATUSES)
+        return false
     val type = headers[HttpHeaders.ContentType]?.let(::mediaTypeOrNull)
     if (status.value in HTTP_REDIRECTS || status.value == HTTP_PROXY_SIGN_IN)
         return type?.isJsonFamily() != true
     return type?.isPage() == true
 }
+
+/**
+ * The statuses about the size of this one request, its body (`413`) or its URL (`414`): the gateway
+ * in front of PostgREST answers them with a page, and the same request meets them every time.
+ */
+private val THIS_REQUEST_STATUSES: Set<Int> = setOf(413, 414)
 
 /** The status of a proxy that wants its own sign-in, which no server behind it sends. */
 private const val HTTP_PROXY_SIGN_IN = 407

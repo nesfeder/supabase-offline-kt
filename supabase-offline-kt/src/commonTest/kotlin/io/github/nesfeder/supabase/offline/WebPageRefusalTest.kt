@@ -163,6 +163,29 @@ class WebPageRefusalTest {
     }
 
     @Test
+    fun a_page_about_this_one_requests_size_is_a_refusal() = runTest {
+        for (status in listOf(HttpStatusCode.PayloadTooLarge, HttpStatusCode.RequestURITooLong)) {
+            // Given — a write a gateway always turns away for its size, and one behind it
+            queue(2)
+            server.answer = {
+                if ("\"id\":0" in server.requests.last().body) gatewayError(status)
+                else okJson("[]")
+            }
+
+            // When
+            val report = client.syncPendingMutations()
+
+            // Then — it holds nothing, and says what it was refused with
+            assertEquals(1 to 0, report.syncedCount to report.remainingCount, "$status")
+            assertEquals(status.value, report.rejected.single().serverError?.status, "$status")
+            client.dismissRejectedMutation(report.rejected.single().id)
+            server.answer = { gatewayError(status) }
+            val thrown = assertFailsWith<Exception> { client.from(TABLE).insert(row(0)) }
+            assertEquals(status.value, thrown.httpStatusOrNull())
+        }
+    }
+
+    @Test
     fun a_full_rejected_list_stops_the_pass_and_loses_nothing() = runTest {
         // Given — more refusals than the list holds
         queue(130)
