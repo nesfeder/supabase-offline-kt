@@ -436,6 +436,12 @@ abstract class io.github.nesfeder.supabase.offline/SyncStopReason { // io.github
         final fun toString(): kotlin/String // io.github.nesfeder.supabase.offline/SyncStopReason.HeldBehindOtherTables.toString|toString(){}[0]
     }
 
+    final object ListFull : io.github.nesfeder.supabase.offline/SyncStopReason { // io.github.nesfeder.supabase.offline/SyncStopReason.ListFull|null[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // io.github.nesfeder.supabase.offline/SyncStopReason.ListFull.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // io.github.nesfeder.supabase.offline/SyncStopReason.ListFull.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // io.github.nesfeder.supabase.offline/SyncStopReason.ListFull.toString|toString(){}[0]
+    }
+
     final object LocalDataCleared : io.github.nesfeder.supabase.offline/SyncStopReason { // io.github.nesfeder.supabase.offline/SyncStopReason.LocalDataCleared|null[0]
         final fun equals(kotlin/Any?): kotlin/Boolean // io.github.nesfeder.supabase.offline/SyncStopReason.LocalDataCleared.equals|equals(kotlin.Any?){}[0]
         final fun hashCode(): kotlin/Int // io.github.nesfeder.supabase.offline/SyncStopReason.LocalDataCleared.hashCode|hashCode(){}[0]

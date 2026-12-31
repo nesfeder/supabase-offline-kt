@@ -573,6 +573,7 @@ type.property SyncStopReason.Kind.completed | static let completed: SyncStopReas
 property SyncStopReason.Kind.description | var description: String { get }
 type.property SyncStopReason.Kind.heldBehindOtherTables | static let heldBehindOtherTables: SyncStopReason.Kind
 init SyncStopReason.Kind.init(rawValue:) | init(rawValue: String)
+type.property SyncStopReason.Kind.listFull | static let listFull: SyncStopReason.Kind
 type.property SyncStopReason.Kind.localDataCleared | static let localDataCleared: SyncStopReason.Kind
 type.property SyncStopReason.Kind.localFailure | static let localFailure: SyncStopReason.Kind
 type.property SyncStopReason.Kind.networkDisabled | static let networkDisabled: SyncStopReason.Kind

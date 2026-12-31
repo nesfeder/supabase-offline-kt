@@ -755,6 +755,8 @@ internal class OfflineClient(
             }
         if (!mutationQueue.dismissRejectedMutationOf(id, identity.storedValue)) return@call
         upload?.let { entry -> queuedUploads.release(entry) }
+        // A full list holds the queue: what it held goes now there is room
+        sessionCoordinator.requestPassUnlessQueueEmpty(identity, onEdge = false)
     }
 
     override suspend fun retryRejectedMutation(id: Long): Unit = operationGate.call {
@@ -806,8 +808,11 @@ internal class OfflineClient(
                 "This conflicted mutation cannot be settled that way"
             }
             if (requeue is ConflictRequeue.Requeued) automaticReplay.requestPass()
-            if (requeue == ConflictRequeue.Dropped)
+            if (requeue == ConflictRequeue.Dropped) {
                 showServerSideOf(entry, identity.storedValue, startedAtTick)
+                // As after a dismissal: a full list holds the queue
+                sessionCoordinator.requestPassUnlessQueueEmpty(identity, onEdge = false)
+            }
         }
 
     /**

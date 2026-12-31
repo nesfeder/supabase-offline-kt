@@ -736,6 +736,13 @@ public final class io/github/nesfeder/supabase/offline/SyncStopReason$HeldBehind
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class io/github/nesfeder/supabase/offline/SyncStopReason$ListFull : io/github/nesfeder/supabase/offline/SyncStopReason {
+	public static final field INSTANCE Lio/github/nesfeder/supabase/offline/SyncStopReason$ListFull;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class io/github/nesfeder/supabase/offline/SyncStopReason$LocalDataCleared : io/github/nesfeder/supabase/offline/SyncStopReason {
 	public static final field INSTANCE Lio/github/nesfeder/supabase/offline/SyncStopReason$LocalDataCleared;
 	public fun equals (Ljava/lang/Object;)Z

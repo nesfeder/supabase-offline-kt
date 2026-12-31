@@ -187,6 +187,15 @@ internal class ReplayPass(
         return Claim.Send(current)
     }
 
+    /** The end of a pass at [mutation], which a full list has no room for; said once a pass. */
+    private fun listFull(mutation: MutationRow): SyncStop {
+        engineLogger.warning {
+            "The list of writes to review is full; keeping ${mutation.operation} on " +
+                "${mutation.table} queued, and the writes behind it"
+        }
+        return SyncStop.ListFull
+    }
+
     /**
      * What a pass sent and recorded so far. Kept outside the pass, so one a clear cancels still
      * reports the writes the server accepted or refused before.
@@ -395,8 +404,9 @@ internal class ReplayPass(
             is ReplayOutcome.Conflicted ->
                 try {
                     sendState.forgetSchemaCacheMisses(mutation.id)
-                    conflicted += mutationQueue.parkConflictedMutation(mutation, outcome.parked)
-                    null
+                    val parked = mutationQueue.parkConflictedMutation(mutation, outcome.parked)
+                    parked?.let { entry -> conflicted += entry }
+                    if (parked == null) listFull(mutation) else null
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (unrecorded: Exception) {
@@ -410,9 +420,10 @@ internal class ReplayPass(
 
             is ReplayOutcome.Rejected ->
                 try {
-                    rejected +=
+                    val refused =
                         mutationQueue.rejectMutation(mutation, outcome.message, outcome.serverError)
-                    null
+                    refused?.let { entry -> rejected += entry }
+                    if (refused == null) listFull(mutation) else null
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (unrecorded: Exception) {

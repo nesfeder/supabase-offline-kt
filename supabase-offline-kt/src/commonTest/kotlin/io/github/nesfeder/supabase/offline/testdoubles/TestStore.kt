@@ -133,7 +133,7 @@ internal class TestStore(
 
     /** Adds [entry] as the newest rejection and writes the list, as a refusal does. */
     suspend fun addRejection(entry: StoredRejection) {
-        val (row, list) = mutationQueue.rejectedList.rejectedRowWith(add = entry)
+        val (row, list) = checkNotNull(mutationQueue.rejectedList.rejectedRowWith(add = entry))
         queryCacheDao.upsert(row)
         mutationQueue.rejectedList.rejectedWritten(list)
     }

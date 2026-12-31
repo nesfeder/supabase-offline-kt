@@ -91,4 +91,12 @@ public abstract class SyncStopReason internal constructor() {
      * that, and the writes the clear removed are gone.
      */
     public data object LocalDataCleared : SyncStopReason()
+
+    /**
+     * A write has to go to the rejected or the conflicted list, and that list has no room for it,
+     * so the call stopped there: the lists drop nothing to make room. The write and those after it
+     * stay queued, and are sent once the app dismisses, retries or resolves an entry
+     * ([Offline.dismissRejectedMutation], [Offline.resolveConflictedMutation]).
+     */
+    public data object ListFull : SyncStopReason()
 }

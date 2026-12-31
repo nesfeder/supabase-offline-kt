@@ -26,6 +26,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
@@ -159,6 +160,30 @@ class WebPageRefusalTest {
                 .upload("a.png", byteArrayOf(1), MutationStrategy.QueueIfOffline)
         }
         assertEquals(0, client.pendingMutationCount())
+    }
+
+    @Test
+    fun a_full_rejected_list_stops_the_pass_and_loses_nothing() = runTest {
+        // Given — more refusals than the list holds
+        queue(130)
+        server.answer = { postgrestError(HttpStatusCode.Forbidden) }
+
+        // When
+        val report = client.syncPendingMutations()
+
+        // Then
+        assertEquals(100, client.rejectedMutationList().size)
+        assertEquals(30, report.remainingCount)
+        assertEquals(30, client.pendingMutationCount())
+        assertNotEquals<Any>(SyncStopReason.Completed, report.stopReason)
+        assertEquals("[${row(0)}]", client.rejectedMutationList().first().body.toString())
+
+        // When — room is made, and the server takes the rest
+        client.dismissRejectedMutation(client.rejectedMutationList().first().id)
+        server.answer = { okJson("[]") }
+
+        // Then
+        assertEquals(30, client.syncPendingMutations().syncedCount)
     }
 
     @Test

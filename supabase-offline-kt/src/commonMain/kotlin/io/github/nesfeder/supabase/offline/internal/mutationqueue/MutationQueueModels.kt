@@ -162,4 +162,11 @@ internal sealed interface SyncStop {
      * @property cause The refusal.
      */
     data class HeldBehindEarlierMutations(val mutationId: Long, val cause: Throwable) : SyncStop
+
+    /**
+     * The next write has to leave the queue for the rejected or the conflicted list, and that list
+     * has no room, so it stays queued and holds the writes behind it: no write is dropped to make
+     * room for another.
+     */
+    data object ListFull : SyncStop
 }

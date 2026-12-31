@@ -71,7 +71,7 @@ internal data class StoredConflict(
 /**
  * The persisted conflicted-mutation list, oldest first.
  *
- * @property droppedCount How many entries left the list to stay within its bounds.
+ * @property droppedCount How many entries an earlier version dropped to stay within the bounds.
  */
 @Serializable
 internal data class StoredConflictList(
@@ -103,7 +103,6 @@ internal class ConflictedMutationList(
         cacheKey = CONFLICTED_MUTATIONS_CACHE_KEY,
         listSerializer = StoredConflictList.serializer(),
         entrySerializer = entrySerializer,
-        kind = "conflicted",
     ) {
 
     /** Every conflicted mutation, oldest first; an unreadable row is kept aside and reads empty. */
@@ -123,16 +122,19 @@ internal class ConflictedMutationList(
     suspend fun removeConflict(id: Long): StoredConflict? = removeEntry(id)
 
     /**
-     * The list's row with [add] added as the newest entry and the entry with [removeId] removed,
-     * bounded as the rejected list is; see [BoundedReservedList.rowWith]. Write it in the caller's
-     * transaction, then [conflictWritten].
+     * The list's row with [add] added as the newest entry, or `null` when the list is full, as the
+     * rejected list is; see [BoundedReservedList.rowWith]. Write it in the caller's transaction,
+     * then [conflictWritten].
      *
      * @return The row and the new list, measured.
      */
     suspend fun conflictedRowWith(
-        add: StoredConflict? = null,
-        removeId: Long? = null,
-    ): Pair<CachedQueryRow, MeasuredConflictList> = rowWith(add, removeId)
+        add: StoredConflict
+    ): Pair<CachedQueryRow, MeasuredConflictList>? = rowWith(listOf(add))
+
+    /** The list's row without the entry with [removedId], as [conflictedRowWith]'s. */
+    suspend fun conflictedRowWithout(removedId: Long): Pair<CachedQueryRow, MeasuredConflictList> =
+        rowWithout(setOf(removedId))
 
     /** Records that the row holding [list] was committed. */
     fun conflictWritten(list: MeasuredConflictList) {

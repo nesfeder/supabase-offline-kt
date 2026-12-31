@@ -17,7 +17,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/** How many rejected mutations the list keeps; the oldest go first. */
+/** How many rejected mutations the list holds; a full one takes no more. */
 internal const val MAX_REJECTED_MUTATIONS: Int = 100
 
 /**
@@ -29,12 +29,11 @@ internal const val MAX_REJECTED_BODY_CHARS: Int = 16 * 1024
 /** The longest server message, details or hint a rejected entry keeps, in characters. */
 internal const val MAX_REJECTED_TEXT_CHARS: Int = 4 * 1024
 
-/** The most characters the whole rejected list may take; the oldest entries go to stay under it. */
+/** The most characters the whole rejected list may take. */
 internal const val MAX_REJECTED_LIST_CHARS: Int = 512 * 1024
 
 /**
- * How many set-aside entries the list keeps. They never leave it to make room, so half of it stays
- * for the writes the server refuses, whose oldest do.
+ * How many set-aside entries the list holds, so half of it stays for the writes the server refuses.
  */
 internal const val MAX_SET_ASIDE_MUTATIONS: Int = MAX_REJECTED_MUTATIONS / 2
 
@@ -139,8 +138,8 @@ internal data class StoredRejection(
 /**
  * The persisted rejected-mutation list, oldest first.
  *
- * @property droppedCount How many entries left the list to stay within its bounds since the count
- *   was last reset.
+ * @property droppedCount How many entries an earlier version dropped to stay within the bounds
+ *   since the count was last reset.
  */
 @Serializable
 internal data class StoredRejectionList(
@@ -172,7 +171,6 @@ internal class RejectedMutationList(
         cacheKey = REJECTED_MUTATIONS_CACHE_KEY,
         listSerializer = StoredRejectionList.serializer(),
         entrySerializer = entrySerializer,
-        kind = "rejected",
     ) {
 
     /**
@@ -207,33 +205,36 @@ internal class RejectedMutationList(
     suspend fun hasRejection(id: Long): Boolean = hasEntry(id)
 
     /**
-     * The rejected-list row with [add] added and the entries with [removeId] and [removeIds]
-     * removed, bounded; see [BoundedReservedList.rowWith]. Write the row in the caller's
-     * transaction, then commit it with [rejectedWritten]. Caller holds the queue lock.
+     * The rejected-list row with [add] added, or `null` when the list is full; see
+     * [BoundedReservedList.rowWith]. Write the row in the caller's transaction, then commit it with
+     * [rejectedWritten]. Caller holds the queue lock.
      *
      * @return The row and the new list, measured.
      */
     suspend fun rejectedRowWith(
-        add: StoredRejection? = null,
-        removeId: Long? = null,
-        removeIds: Set<Long> = emptySet(),
-    ): Pair<CachedQueryRow, MeasuredRejectionList> = rowWith(add, removeId, removeIds)
+        add: StoredRejection
+    ): Pair<CachedQueryRow, MeasuredRejectionList>? = rowWith(listOf(add))
+
+    /** The rejected-list row without the entries with [removedIds], as [rejectedRowWith]'s. */
+    suspend fun rejectedRowWithout(
+        removedIds: Set<Long>
+    ): Pair<CachedQueryRow, MeasuredRejectionList> = rowWithout(removedIds)
 
     /**
      * The rejected-list row with the set-aside [entries] added, in their order, or `null` when it
-     * cannot keep them whole and for good: one's body is too long to keep, or the set-aside entries
-     * would take more than their share. Caller holds the queue lock, and writes the row as
+     * cannot keep them whole: one's body is too long to keep, the list is full, or the set-aside
+     * entries would take more than their share. Caller holds the queue lock, and writes the row as
      * [rejectedRowWith]'s.
      */
     suspend fun setAsideRowWith(
         entries: List<StoredRejection>
     ): Pair<CachedQueryRow, MeasuredRejectionList>? {
         if (entries.any { entry -> entry.bodyJson.length > MAX_REJECTED_BODY_CHARS }) return null
-        val (row, list) = rowWith(addAll = entries)
+        val (row, list) = rowWith(entries) ?: return null
         var count = 0
         var characters = 0
         list.entries.forEachIndexed { index, entry ->
-            if (isKept(entry)) {
+            if (entry.setAsideWith != null) {
                 count++
                 characters += list.entrySizes[index]
             }
@@ -250,8 +251,6 @@ internal class RejectedMutationList(
     fun rejectedWritten(list: MeasuredRejectionList) {
         written(list)
     }
-
-    override fun isKept(entry: StoredRejection): Boolean = entry.setAsideWith != null
 
     override fun listOf(entries: List<StoredRejection>, droppedCount: Long): StoredRejectionList =
         StoredRejectionList(entries = entries, droppedCount = droppedCount)

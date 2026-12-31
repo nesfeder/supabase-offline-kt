@@ -30,15 +30,15 @@ internal interface ReservedListEntry {
 }
 
 /**
- * A bounded reserved list as persisted: its entries, oldest first, and how many entries left it to
- * stay within its bounds.
+ * A bounded reserved list as persisted: its entries, oldest first, and how many entries an earlier
+ * version dropped to stay within its bounds.
  */
 internal interface StoredReservedList<E> {
 
     /** The entries, oldest first. */
     val entries: List<E>
 
-    /** How many entries left the list to stay within its bounds. */
+    /** How many entries an earlier version dropped; this one drops none. */
     val droppedCount: Long
 }
 
@@ -72,9 +72,11 @@ internal data class MeasuredList<E, L : StoredReservedList<E>>(
 /**
  * One of the mutation queue's lists kept in a reserved `object_cache` row (see
  * [RESERVED_TABLE_NAME]): one value read and written whole, rarely, bounded to
- * [MAX_REJECTED_MUTATIONS] entries and [MAX_REJECTED_LIST_CHARS] characters, the oldest going
- * first. It is read once, then held in memory with each entry's size beside it ([MeasuredList]): a
- * mirror of the row that every writer keeps in step, as [MutationQueue] describes.
+ * [MAX_REJECTED_MUTATIONS] entries and [MAX_REJECTED_LIST_CHARS] characters. Each entry is a write
+ * a person made, so none leaves to make room: a full list takes no more, and the write that would
+ * have joined it stays queued. It is read once, then held in memory with each entry's size beside
+ * it ([MeasuredList]): a mirror of the row that every writer keeps in step, as [MutationQueue]
+ * describes.
  *
  * Callers hold the queue lock ([MutationQueue.holdingQueueLock]), and build the row here before
  * opening a transaction, so no transaction waits on a coroutine lock. An unreadable row is kept
@@ -87,7 +89,7 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
     private val queryCacheDao: QueryCacheDao,
     private val json: Json,
     private val nowMillis: () -> Long,
-    /** Where a full list, an entry trimmed and an unreadable row are reported. */
+    /** Where an entry trimmed and an unreadable row are reported. */
     protected val logger: EngineLogger,
     /** The cache key of the list's reserved row. */
     private val cacheKey: String,
@@ -95,8 +97,6 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
     private val listSerializer: KSerializer<L>,
     /** How an entry is encoded to measure it; a test counts the encodings. */
     private val entrySerializer: KSerializer<E>,
-    /** What a log line calls an entry of the list, such as `rejected`. */
-    private val kind: String,
 ) {
 
     /** The list as last read or written, measured; `null` until it is first read. */
@@ -111,9 +111,6 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
     /** [entry] within the per-entry bounds: its long texts trimmed, an oversized value dropped. */
     protected abstract fun bounded(entry: E): E
 
-    /** Whether [entry] never leaves the list to make room; none by default. */
-    protected open fun isKept(entry: E): Boolean = false
-
     /** Every entry, oldest first; an unreadable row is kept aside and reads empty. */
     protected suspend fun entries(): List<E> = measuredList().entries
 
@@ -124,7 +121,7 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
     }
 
     /**
-     * How many entries left the list to stay within its bounds since [resetDroppedCount].
+     * How many entries an earlier version dropped since [resetDroppedCount].
      *
      * @return The count.
      */
@@ -147,59 +144,59 @@ internal abstract class BoundedReservedList<E : ReservedListEntry, L : StoredRes
      */
     protected suspend fun removeEntry(id: Long): E? {
         val removed = measuredList().entries.firstOrNull { entry -> entry.id == id } ?: return null
-        val (row, list) = rowWith(removeId = id)
+        val (row, list) = rowWithout(setOf(id))
         queryCacheDao.upsert(row)
         written(list)
         return removed
     }
 
     /**
-     * The list's row with [add] added as the newest entry (replacing an earlier entry with the same
-     * id) and the entries with [removeId] and [removeIds] removed, bounded to
-     * [MAX_REJECTED_MUTATIONS] entries and [MAX_REJECTED_LIST_CHARS] characters. [add] is trimmed
-     * to the per-entry bounds first; each entry that has to go is logged and counted, the oldest
-     * that is not kept ([isKept]) first. Only [add] is encoded to measure it: every other entry's
-     * size is kept beside it. [addAll] adds several, in their order, in place of [add]. Write the
-     * row in the caller's transaction, then commit it with [written]. Caller holds the queue lock.
+     * The list's row with [added] as its newest entries, in their order, each replacing an earlier
+     * entry with the same id; `null` when the list would then hold more than
+     * [MAX_REJECTED_MUTATIONS] entries or [MAX_REJECTED_LIST_CHARS] characters. Each is trimmed to
+     * the per-entry bounds first. Only [added] is encoded to measure it: every other entry's size
+     * is kept beside it. Write the row in the caller's transaction, then commit it with [written].
+     * Caller holds the queue lock.
      *
      * @return The row and the new list, measured.
      */
-    protected suspend fun rowWith(
-        add: E? = null,
-        removeId: Long? = null,
-        removeIds: Set<Long> = emptySet(),
-        addAll: List<E> = listOfNotNull(add),
+    protected suspend fun rowWith(added: List<E>): Pair<CachedQueryRow, MeasuredList<E, L>>? {
+        val kept = without(added.mapTo(HashSet()) { entry -> entry.id })
+        val entries = added.map(::bounded)
+        val list =
+            MeasuredList(
+                listOf(kept.entries + entries, kept.droppedCount),
+                kept.entrySizes + entries.map(::charactersOf),
+            )
+        val isOver =
+            list.entries.size > MAX_REJECTED_MUTATIONS ||
+                list.entrySizes.sum() > MAX_REJECTED_LIST_CHARS
+        return if (isOver) null else rowOf(list.list) to list
+    }
+
+    /**
+     * The list's row without the entries with [removedIds], to write and commit as [rowWith]'s.
+     * Caller holds the queue lock.
+     *
+     * @return The row and the new list, measured.
+     */
+    protected suspend fun rowWithout(
+        removedIds: Set<Long>
     ): Pair<CachedQueryRow, MeasuredList<E, L>> {
-        val addedIds = addAll.mapTo(HashSet()) { entry -> entry.id }
-        val current = measuredList()
-        val entries = ArrayList<E>(current.entries.size + 1)
-        val sizes = ArrayList<Int>(current.entries.size + 1)
-        current.entries.forEachIndexed { index, entry ->
-            if (entry.id == removeId || entry.id in removeIds || entry.id in addedIds)
-                return@forEachIndexed
-            entries += entry
-            sizes += current.entrySizes[index]
-        }
-        addAll.forEach { added ->
-            val entry = bounded(added)
-            entries += entry
-            sizes += charactersOf(entry)
-        }
-        // The oldest leave while the list is over either bound
-        var total = sizes.sum()
-        var droppedCount = current.droppedCount
-        while (entries.size > MAX_REJECTED_MUTATIONS || total > MAX_REJECTED_LIST_CHARS) {
-            val oldest = entries.indexOfFirst { entry -> !isKept(entry) }.coerceAtLeast(0)
-            val dropped = entries.removeAt(oldest)
-            logger.warning {
-                "${kind.replaceFirstChar { it.uppercaseChar() }} list full: dropped $kind " +
-                    "${dropped.operation} ${dropped.id} on ${dropped.table}"
-            }
-            total -= sizes.removeAt(oldest)
-            droppedCount++
-        }
-        val list = MeasuredList(listOf(entries, droppedCount), sizes)
+        val list = without(removedIds)
         return rowOf(list.list) to list
+    }
+
+    private suspend fun without(removedIds: Set<Long>): MeasuredList<E, L> {
+        val current = measuredList()
+        val kept =
+            current.entries.indices.filter { index ->
+                current.entries[index].id !in removedIds
+            }
+        return MeasuredList(
+            listOf(kept.map(current.entries::get), current.droppedCount),
+            kept.map(current.entrySizes::get),
+        )
     }
 
     /**

@@ -76,6 +76,11 @@ public struct SyncStopReason: Sendable, Hashable {
         /// Local data was cleared (``SupabaseOfflineClient/clearLocalData()``) while the call ran:
         /// nothing was sent after that, and the writes the clear removed are gone.
         public static let localDataCleared = Kind(rawValue: "localDataCleared")
+
+        /// A write has to go to the rejected or the conflicted list, and that list has no room for
+        /// it, so the call stopped there: the lists drop nothing to make room. The write and those
+        /// after it stay queued, and are sent once the app dismisses, retries or resolves an entry.
+        public static let listFull = Kind(rawValue: "listFull")
     }
 
     /// Which reason it is.
@@ -144,6 +149,7 @@ extension SyncStopReason {
         case .networkDisabled: kind = .networkDisabled
         case .heldBehindOtherTables: kind = .heldBehindOtherTables
         case .localDataCleared: kind = .localDataCleared
+        case .listFull: kind = .listFull
         default: kind = Kind(rawValue: "unknown")
         }
         self.init(kind: kind, error: reason.error.flatMap { OfflineError.thrown(for: $0) as? OfflineError })

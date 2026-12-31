@@ -85,6 +85,7 @@ internal fun stopReasonOf(stop: SyncStop?): SyncStopReason =
         SyncStop.NetworkDisabled -> SyncStopReason.NetworkDisabled
         is SyncStop.HeldBehindOtherTables -> SyncStopReason.HeldBehindOtherTables
         SyncStop.LocalDataCleared -> SyncStopReason.LocalDataCleared
+        SyncStop.ListFull -> SyncStopReason.ListFull
         is SyncStop.TransientFailure -> failureReasonOf(syncFailureOf(stop.cause))
         is SyncStop.HeldBehindEarlierMutations -> failureReasonOf(syncFailureOf(stop.cause))
     }

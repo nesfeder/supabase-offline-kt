@@ -118,6 +118,9 @@ public enum class BridgeSyncStopKind {
     /** Local data was cleared while the call ran. */
     LOCAL_DATA_CLEARED,
 
+    /** The rejected or the conflicted list has no room for the next write, which stays queued. */
+    LIST_FULL,
+
     /** A reason the bridge has no kind for; never sent while every reason has one. */
     UNKNOWN,
 }

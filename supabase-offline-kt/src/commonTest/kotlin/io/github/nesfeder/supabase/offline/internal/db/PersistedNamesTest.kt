@@ -5,7 +5,6 @@ package io.github.nesfeder.supabase.offline.internal.db
 import io.github.nesfeder.supabase.offline.MutationOperation
 import io.github.nesfeder.supabase.offline.internal.cache.LastSyncedAt
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.EnqueueOutcome
-import io.github.nesfeder.supabase.offline.internal.mutationqueue.MAX_REJECTED_MUTATIONS
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.QueueIdentity
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.StoredConflict
 import io.github.nesfeder.supabase.offline.internal.mutationqueue.StoredRejection
@@ -362,7 +361,8 @@ class PersistedNamesTest {
 
         // When
         store.mutationQueue.holdingQueueLock {
-            val (row, list) = store.mutationQueue.conflictedList.conflictedRowWith(add = entry)
+            val (row, list) =
+                checkNotNull(store.mutationQueue.conflictedList.conflictedRowWith(add = entry))
             queryCacheDao.upsert(row)
             store.mutationQueue.conflictedList.conflictWritten(list)
         }
@@ -415,21 +415,29 @@ class PersistedNamesTest {
     }
 
     @Test
-    fun the_count_of_dropped_rejections_is_written_under_this_key() = runTest {
-        // Given / When — one more rejection than the list keeps
-        repeat(MAX_REJECTED_MUTATIONS + 1) { index ->
-            store.addRejection(
-                StoredRejection(
-                    id = index + 1L,
-                    table = "t",
-                    operation = "INSERT",
-                    bodyJson = "[]",
-                    createdAtMs = 0,
-                    rejectedAtMs = 0,
-                    message = "m",
-                )
+    fun the_count_of_dropped_rejections_is_kept_under_this_key() = runTest {
+        // Given — a list a version that dropped entries wrote
+        queryCacheDao.upsert(
+            CachedQueryRow(
+                table = RESERVED_TABLE_NAME,
+                cacheKey = REJECTED_MUTATIONS_CACHE_KEY,
+                payload = """{"version":1,"entries":[],"droppedCount":1}""",
+                updatedAt = NOW,
             )
-        }
+        )
+
+        // When
+        store.addRejection(
+            StoredRejection(
+                id = 1,
+                table = "t",
+                operation = "INSERT",
+                bodyJson = "[]",
+                createdAtMs = 0,
+                rejectedAtMs = 0,
+                message = "m",
+            )
+        )
 
         // Then
         val payload =

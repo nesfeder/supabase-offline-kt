@@ -249,9 +249,9 @@ internal class SyncStatusTracker(
      * [SyncStatus.lastSyncError], built without the failure's message; a pass that ran to the end
      * clears it, and records [SyncStatus.lastSyncedAt] when it left the session's queue empty. A
      * change of user or a clear clears it too, as the writes it held back are another user's or
-     * gone. A pass that got no newer answer for the writes, since the session was not ready, access
-     * was off, an earlier write waits in another table or another sender has the next one, leaves
-     * it as it was.
+     * gone, and so does a full list, since the server answered. A pass that got no newer answer for
+     * the writes, since the session was not ready, access was off, an earlier write waits in
+     * another table or another sender has the next one, leaves it as it was.
      */
     suspend fun recordPassEnded(report: EngineSyncReport) {
         when (val stop = report.stop) {
@@ -270,8 +270,8 @@ internal class SyncStatusTracker(
                     status.copy(lastSyncError = syncFailureOf(stop.cause))
                 }
             SyncStop.SessionChanged,
-            SyncStop.LocalDataCleared ->
-                publishStatus { status -> status.copy(lastSyncError = null) }
+            SyncStop.LocalDataCleared,
+            SyncStop.ListFull -> publishStatus { status -> status.copy(lastSyncError = null) }
             SyncStop.SessionNotReady,
             SyncStop.IdentityUnknown,
             SyncStop.NetworkDisabled,

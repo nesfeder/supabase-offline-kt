@@ -72,16 +72,21 @@ class ConflictedListTest {
     }
 
     @Test
-    fun the_list_keeps_the_newest_entries_within_the_rejected_lists_bounds() = runTest {
-        // Given / When — one more than the list keeps, and one body too long to keep
-        repeat(MAX_REJECTED_MUTATIONS + 1) { park(queuedUpdate(owner = USER_A)) }
+    fun a_full_list_parks_no_more_and_the_write_stays_queued() = runTest {
+        // Given — a body too long to keep, then as many as the list holds
         val oversized =
             park(queuedUpdate(owner = USER_A, title = "x".repeat(MAX_REJECTED_BODY_CHARS)))
+        repeat(MAX_REJECTED_MUTATIONS - 1) { park(queuedUpdate(owner = USER_A)) }
+        val full = store.mutationQueue.conflictedList.conflicts()
+
+        // When
+        val one = queuedUpdate(owner = USER_A)
 
         // Then
-        val entries = store.mutationQueue.conflictedList.conflicts()
-        assertEquals(MAX_REJECTED_MUTATIONS, entries.size)
-        assertEquals(oversized.id, entries.last().id)
+        assertNull(parkOrNull(one))
+        assertEquals(MAX_REJECTED_MUTATIONS, full.size)
+        assertEquals(full, store.mutationQueue.conflictedList.conflicts())
+        assertEquals(listOf(one.id), store.mutationQueue.allPendingMutations().map { it.id })
         assertNotNull(oversized.bodyOmittedChars)
         assertEquals(
             ConflictRequeue.Refused,
@@ -90,21 +95,29 @@ class ConflictedListTest {
     }
 
     @Test
-    fun the_list_stays_within_its_total_size_and_counts_what_it_dropped() = runTest {
-        // Given / When — forty entries of nearly the longest body kept, over the list's bound
-        repeat(40) {
-            park(queuedUpdate(owner = USER_A, title = "x".repeat(MAX_REJECTED_BODY_CHARS - 100)))
-        }
+    fun the_list_parks_nothing_past_its_total_size() = runTest {
+        // Given / When — entries of nearly the longest body kept, forty of them over the bound
+        val parked =
+            List(40) {
+                    parkOrNull(
+                        queuedUpdate(
+                            owner = USER_A,
+                            title = "x".repeat(MAX_REJECTED_BODY_CHARS - 100),
+                        )
+                    )
+                }
+                .filterNotNull()
 
-        // Then — the oldest left, each counted, and what is kept fits the bound
+        // Then — the first ones are kept, and the rest are still queued
         val payload =
             assertNotNull(queryCacheDao.getRow(RESERVED_TABLE_NAME, CONFLICTED_MUTATIONS_CACHE_KEY))
                 .payload
         val list = EngineJson.decodeFromString(StoredConflictList.serializer(), payload)
-        assertTrue(list.entries.size < 40, "kept ${list.entries.size}")
-        assertEquals(40L - list.entries.size, list.droppedCount)
+        assertTrue(parked.size in 20..39, "kept ${parked.size}")
+        assertEquals(parked, list.entries)
+        assertEquals(0, list.droppedCount)
         assertTrue(payload.length <= MAX_REJECTED_LIST_CHARS + 256, "${payload.length} characters")
-        assertEquals(40L, list.entries.last().id)
+        assertEquals(40 - parked.size, store.mutationQueue.allPendingMutations().size)
     }
 
     @Test
@@ -112,9 +125,11 @@ class ConflictedListTest {
         // Given — a write whose row was gone when it was parked
         val row = queuedUpdate(owner = USER_A)
         val parked =
-            store.mutationQueue.parkConflictedMutation(
-                row,
-                ParkedConflict(null, null, emptySet(), emptySet(), "gone"),
+            checkNotNull(
+                store.mutationQueue.parkConflictedMutation(
+                    row,
+                    ParkedConflict(null, null, emptySet(), emptySet(), "gone"),
+                )
             )
 
         // When
@@ -239,12 +254,12 @@ class ConflictedListTest {
         // Given — a list built up by parks and a dismissal, and the same row loaded afresh
         val parked = (1..5).map { index -> park(queuedUpdate(owner = USER_A, title = "t$index")) }
         store.mutationQueue.dismissConflictOf(parked[2].id, USER_A)
-        val inMemory = store.mutationQueue.conflictedList.conflictedRowWith().second
+        val inMemory = store.mutationQueue.conflictedList.conflictedRowWithout(NO_ENTRY).second
         val reloaded =
             newGuardedStore(mutationDao = mutationDao, queryCacheDao = queryCacheDao)
                 .mutationQueue
                 .conflictedList
-                .conflictedRowWith()
+                .conflictedRowWithout(NO_ENTRY)
                 .second
 
         // Then — one size per entry, each the entry's encoded length, in memory as on reload
@@ -260,7 +275,7 @@ class ConflictedListTest {
 
     /** Adds [entry] as the newest conflict and writes the list, as a park does. */
     private suspend fun ConflictedMutationList.add(entry: StoredConflict) {
-        val (row, list) = conflictedRowWith(add = entry)
+        val (row, list) = checkNotNull(conflictedRowWith(add = entry))
         queryCacheDao.upsert(row)
         conflictWritten(list)
     }
@@ -297,7 +312,10 @@ class ConflictedListTest {
     }
 
     /** Parks [row] as a replay that found task 1 renamed elsewhere would. */
-    private suspend fun park(row: MutationRow): StoredConflict =
+    private suspend fun park(row: MutationRow): StoredConflict = checkNotNull(parkOrNull(row))
+
+    /** [park], or `null` when the list is full. */
+    private suspend fun parkOrNull(row: MutationRow): StoredConflict? =
         store.mutationQueue.parkConflictedMutation(
             row,
             ParkedConflict(
@@ -311,6 +329,9 @@ class ConflictedListTest {
 
     private companion object {
         const val NOW = 1_700_000_000_000L
+
+        /** An id no entry has. */
+        const val NO_ENTRY = 0L
         const val USER_A = "user:a"
         const val USER_B = "user:b"
     }

@@ -241,6 +241,7 @@ private fun SyncStopReason.toBridge(): BridgeSyncStopReason =
             BridgeSyncStopReason(BridgeSyncStopKind.HELD_BEHIND_OTHER_TABLES, null)
         SyncStopReason.LocalDataCleared ->
             BridgeSyncStopReason(BridgeSyncStopKind.LOCAL_DATA_CLEARED, null)
+        SyncStopReason.ListFull -> BridgeSyncStopReason(BridgeSyncStopKind.LIST_FULL, null)
         else -> BridgeSyncStopReason(BridgeSyncStopKind.UNKNOWN, null)
     }
 

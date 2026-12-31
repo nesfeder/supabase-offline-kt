@@ -273,7 +273,7 @@ class SetAsideFailingWritesTest {
     }
 
     @Test
-    fun a_set_aside_write_never_leaves_the_list_to_make_room_for_a_refused_one() = runTest {
+    fun neither_a_set_aside_write_nor_a_refused_one_makes_room_for_the_other() = runTest {
         // Given — one set aside, the oldest entry
         val client = client()
         client.from(LISTS).insert(row(POISON))
@@ -285,13 +285,26 @@ class SetAsideFailingWritesTest {
         online = false
         repeat(110) { index -> client.from(LISTS).insert(row("refused-$index")) }
         online = true
+        val mended = server.answer
         server.answer = { postgrestError(HttpStatusCode.Forbidden) }
-        client.syncPendingMutations()
+        val report = client.syncPendingMutations()
 
-        // Then
-        val entries = client.rejectedMutationList()
-        assertEquals(100, entries.size)
-        assertEquals(setAside, entries.first().id)
+        // Then — what does not fit stays queued
+        val full = client.rejectedMutationList()
+        assertEquals(100, full.size)
+        assertEquals(setAside, full.first().id)
+        assertEquals(11, report.remainingCount)
+
+        // When — a write keeps failing by its own fault while the list is full
+        server.answer = mended
+        client.passes(1)
+        online = false
+        client.from(NOTES).insert(row(POISON))
+        online = true
+
+        // Then — it stays queued too
+        assertEquals(1, client.passes(6).remainingCount)
+        assertEquals(full, client.rejectedMutationList())
     }
 
     @Test

@@ -729,7 +729,7 @@ internal class MutationQueue(
             unconfirmedSends()
             val rejected =
                 if (clearRejections && idSet.any { id -> rejectedList.hasRejection(id) }) {
-                    rejectedList.rejectedRowWith(removeIds = idSet)
+                    rejectedList.rejectedRowWithout(idSet)
                 } else {
                     null
                 }
@@ -768,15 +768,15 @@ internal class MutationQueue(
      * @param mutation The refused write.
      * @param message Why it was refused.
      * @param serverError The server's refusal, or `null` when the engine refused it locally.
-     * @return The persisted entry.
+     * @return The persisted entry; `null`, with the write still queued, when the list is full.
      */
     suspend fun rejectMutation(
         mutation: MutationRow,
         message: String,
         serverError: StoredServerError?,
-    ): StoredRejection = mutationQueueMutex.withLock {
+    ): StoredRejection? = mutationQueueMutex.withLock {
         val entry = rejectionOf(mutation, message, serverError)
-        val (rejectedRow, list) = rejectedList.rejectedRowWith(add = entry)
+        val (rejectedRow, list) = rejectedList.rejectedRowWith(add = entry) ?: return@withLock null
         // Loaded first, so the change below reaches it.
         unconfirmedSends()
         mutationDao.runInTransaction {
@@ -887,7 +887,7 @@ internal class MutationQueue(
                 else row
             }
             val (rejectedRow, list) =
-                rejectedList.rejectedRowWith(removeIds = group.mapTo(HashSet()) { it.id })
+                rejectedList.rejectedRowWithout(group.mapTo(HashSet()) { it.id })
             val newIds = mutationDao.inTransaction {
                 val inserted = rows.map { row -> mutationDao.insert(row) }
                 queryCacheDao.upsert(rejectedRow)
@@ -903,12 +903,12 @@ internal class MutationQueue(
      * [rejectMutation] moves a refused write onto the rejected list.
      *
      * @param parked What the replay found, without the mutation's own fields.
-     * @return The persisted entry.
+     * @return The persisted entry; `null`, with the write still queued, when the list is full.
      */
     suspend fun parkConflictedMutation(
         mutation: MutationRow,
         parked: ParkedConflict,
-    ): StoredConflict = mutationQueueMutex.withLock {
+    ): StoredConflict? = mutationQueueMutex.withLock {
         val entry =
             StoredConflict(
                 id = mutation.id,
@@ -930,7 +930,8 @@ internal class MutationQueue(
                 message = parked.message,
                 conflictedAtMs = nowMillis(),
             )
-        val (conflictedRow, list) = conflictedList.conflictedRowWith(add = entry)
+        val (conflictedRow, list) =
+            conflictedList.conflictedRowWith(add = entry) ?: return@withLock null
         // Loaded first, so the change below reaches it.
         unconfirmedSends()
         mutationDao.runInTransaction {
@@ -969,7 +970,7 @@ internal class MutationQueue(
         val row =
             requeuedRowOf(entry, decision, owner = identity)
                 ?: return@withLock ConflictRequeue.Refused
-        val (conflictedRow, list) = conflictedList.conflictedRowWith(removeId = id)
+        val (conflictedRow, list) = conflictedList.conflictedRowWithout(id)
         val newId = mutationDao.inTransaction {
             val inserted = mutationDao.insert(row)
             queryCacheDao.upsert(conflictedRow)
@@ -1268,7 +1269,7 @@ internal class MutationQueue(
             // recording a rejection and removing its row leaves both: the stale entry must go too.
             unconfirmedSends()
             val rejected =
-                if (rejectedList.hasRejection(id)) rejectedList.rejectedRowWith(removeId = id)
+                if (rejectedList.hasRejection(id)) rejectedList.rejectedRowWithout(setOf(id))
                 else null
             mutationDao.runInTransaction {
                 mutationDao.markSynced(id = id, syncedAtMs = nowMillis(), syncSequence = sequence)
