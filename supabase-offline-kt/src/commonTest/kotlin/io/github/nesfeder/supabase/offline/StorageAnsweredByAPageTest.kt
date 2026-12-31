@@ -35,18 +35,22 @@ class StorageAnsweredByAPageTest {
 
     @Volatile private var portal = true
 
+    /** Whether answers name their type. */
+    @Volatile private var typed = true
+
     private val engine = MockEngine {
         if (portal)
             respond(
                 "<!doctype html><html><body>Sign in</body></html>",
                 HttpStatusCode.OK,
-                headersOf(HttpHeaders.ContentType, "text/html"),
+                if (typed) headersOf(HttpHeaders.ContentType, "text/html") else headersOf(),
             )
         else
             respond(
                 """{"Key":"photos/a.png","Id":"id-1","message":"Successfully done"}""",
                 HttpStatusCode.OK,
-                headersOf(HttpHeaders.ContentType, "application/json; charset=utf-8"),
+                if (typed) headersOf(HttpHeaders.ContentType, "application/json; charset=utf-8")
+                else headersOf(),
             )
     }
 
@@ -96,8 +100,10 @@ class StorageAnsweredByAPageTest {
                 "copy" to { it.copy(PATH, "b.png") },
                 "public" to { it.changePublicStatusTo(true) },
             )
-        for ((name, write) in writes) {
-            // Given / When / Then — a page is a failure, Storage's own answer is not
+        for ((name, write) in writes) for (named in listOf(true, false)) {
+            // Given / When / Then — a page is a failure, Storage's own answer is not, whether or
+            // not either says what it is
+            typed = named
             portal = true
             val failure =
                 assertFailsWith<UnrecognizedResponseException>(name) {

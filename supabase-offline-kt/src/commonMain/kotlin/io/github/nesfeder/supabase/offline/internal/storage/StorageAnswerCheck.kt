@@ -8,11 +8,13 @@ import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.annotations.SupabaseInternal
 import io.github.jan.supabase.storage.Storage
 import io.github.nesfeder.supabase.offline.UnrecognizedResponseException
-import io.github.nesfeder.supabase.offline.internal.postgrest.isPage
+import io.github.nesfeder.supabase.offline.internal.postgrest.isJsonFamily
 import io.github.nesfeder.supabase.offline.internal.postgrest.mediaTypeOrNull
 import io.github.nesfeder.supabase.offline.internal.postgrest.notTheServersAnswer
+import io.ktor.client.call.save
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.plugin
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import io.ktor.util.AttributeKey
@@ -25,17 +27,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 
-/** Carried in the coroutine of a Storage write, it records a web page that answered it. */
+/** Carried in the coroutine of a Storage write, it records a success that was not Storage's. */
 private class CheckedStorageWrite : AbstractCoroutineContextElement(CheckedStorageWriteKey) {
-    private val page = AtomicReference<String?>(null)
+    private val recorded = AtomicReference<UnrecognizedResponseException?>(null)
 
-    /** The type of the page a success carried; `null` when none did. */
-    val pageType: String?
-        get() = page.load()
+    /** What to throw for a success that was not Storage's; `null` when none was. */
+    val failure: UnrecognizedResponseException?
+        get() = recorded.load()
 
-    /** Records a success that was a page of type [contentType]. */
-    fun recordPage(contentType: String) {
-        page.store(contentType)
+    /** Records a success of type [contentType] that was not Storage's. */
+    fun recordAnothersAnswer(contentType: String?) {
+        recorded.store(notTheServersAnswer(contentType))
     }
 }
 
@@ -43,13 +45,14 @@ private class CheckedStorageWrite : AbstractCoroutineContextElement(CheckedStora
 private object CheckedStorageWriteKey : CoroutineContext.Key<CheckedStorageWrite>
 
 /**
- * Runs [write], a write through supabase-kt's Storage plugin, and throws when a web page answered
- * it with a success: Storage answers every write in JSON, and a page is a captive portal's or a
- * filter's. supabase-kt reads no answer of a delete, a move or a copy, and takes it for done; an
- * upload's fails to decode, which reads as no lost connection. Needs the check on the client
+ * Runs [write], a write through supabase-kt's Storage plugin, and throws when anything but JSON
+ * answered it with a success: Storage answers every write in JSON, and a page is a captive portal's
+ * or a filter's. An answer that names no type is read, and is Storage's when it starts as a JSON
+ * object or list. supabase-kt reads no answer of a delete, a move or a copy, and takes it for done;
+ * an upload's fails to decode, which reads as no lost connection. Needs the check on the client
  * ([installStorageAnswerCheck]).
  *
- * @throws UnrecognizedResponseException when a page answered.
+ * @throws UnrecognizedResponseException when something else than Storage answered.
  */
 internal suspend fun <T> refusingPages(write: suspend () -> T): T {
     val checked = CheckedStorageWrite()
@@ -59,9 +62,9 @@ internal suspend fun <T> refusingPages(write: suspend () -> T): T {
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (failure: Exception) {
-            throw checked.pageType?.let(::notTheServersAnswer) ?: failure
+            throw checked.failure ?: failure
         }
-    checked.pageType?.let { type -> throw notTheServersAnswer(type) }
+    checked.failure?.let { failure -> throw failure }
     return result
 }
 
@@ -71,7 +74,8 @@ private val StorageAnswerCheckInstallation =
 
 /**
  * Installs, once per client with Storage, an interceptor beside the engine that records a success
- * that is a web page on a write made through [refusingPages]. No request or answer is changed.
+ * that is not JSON on a write made through [refusingPages]. No request or answer is changed; one
+ * that names no type is read here first and passed on as read.
  */
 @OptIn(SupabaseInternal::class)
 internal fun SupabaseClient.installStorageAnswerCheck() {
@@ -83,13 +87,16 @@ internal fun SupabaseClient.installStorageAnswerCheck() {
     client.plugin(HttpSend).intercept { request ->
         val call = execute(request)
         val checked = currentCoroutineContext()[CheckedStorageWriteKey] ?: return@intercept call
+        if (!call.response.status.isSuccess()) return@intercept call
         val contentType = call.response.headers[HttpHeaders.ContentType]
-        if (
-            contentType != null &&
-                call.response.status.isSuccess() &&
-                mediaTypeOrNull(contentType)?.isPage() == true
-        )
-            checked.recordPage(contentType)
-        call
+        if (contentType != null) {
+            if (mediaTypeOrNull(contentType)?.isJsonFamily() != true)
+                checked.recordAnothersAnswer(contentType)
+            return@intercept call
+        }
+        val saved = call.save()
+        val firstCharacter = saved.response.bodyAsText().trimStart().firstOrNull()
+        if (firstCharacter == null || firstCharacter !in "[{") checked.recordAnothersAnswer(null)
+        saved
     }
 }
